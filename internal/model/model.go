@@ -98,3 +98,11 @@ type Job struct {
 	CreatedAt string
 	UpdatedAt string
 }
+
+// Collection is a named reading list.
+type Collection struct {
+	ID        int64
+	Name      string
+	Count     int
+	CreatedAt string
+}

@@ -188,6 +188,22 @@ skipped.
 The selected article is normalized, indexed, linked, and stored in the same
 edition. Search result lists are cached in SQLite for offline reuse.
 
+### Collections
+
+```bash
+wiki collection add "Emergency medicine" "Cardiopulmonary resuscitation" "First aid"
+wiki collection list
+wiki collection show "Emergency medicine"
+wiki collection remove "Emergency medicine" "First aid"
+```
+
+Export a whole collection:
+
+```bash
+wiki export --collection "Emergency medicine" --format md --out emergency.md
+wiki export --collection "Emergency medicine" --format html
+```
+
 ### Export and print
 
 ```bash

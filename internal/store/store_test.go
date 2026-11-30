@@ -224,3 +224,40 @@ func TestArticleRevisions(t *testing.T) {
 		t.Fatalf("revisions = %#v", revs)
 	}
 }
+
+func TestCollections(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "collections.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{
+		EditionID: ed.ID, Title: "Collected", Slug: "collected",
+		HTML: `<div class="mw-parser-output"><p>Text.</p></div>`, Text: "Text.", Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	id, err := st.UpsertArticle(ctx, ed.ID, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToCollection(ctx, "Emergency", id); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := st.Collections(ctx)
+	if err != nil || len(cs) != 1 || cs[0].Name != "Emergency" || cs[0].Count != 1 {
+		t.Fatalf("collections: %#v %v", cs, err)
+	}
+	items, err := st.CollectionItems(ctx, "Emergency")
+	if err != nil || len(items) != 1 || items[0].Title != "Collected" {
+		t.Fatalf("items: %#v %v", items, err)
+	}
+	if err := st.RemoveFromCollection(ctx, "Emergency", id); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = st.CollectionItems(ctx, "Emergency")
+	if len(items) != 0 {
+		t.Fatalf("remove failed: %#v", items)
+	}
+}

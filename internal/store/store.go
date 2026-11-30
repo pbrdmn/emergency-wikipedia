@@ -91,7 +91,7 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	_, _ = s.db.Exec(`PRAGMA user_version = 5`)
+	_, _ = s.db.Exec(`PRAGMA user_version = 6`)
 	return nil
 }
 
@@ -777,6 +777,62 @@ func (s *Store) JobTitles(j model.Job) []string {
 	var titles []string
 	_ = json.Unmarshal([]byte(j.Payload), &titles)
 	return titles
+}
+
+func (s *Store) AddToCollection(ctx context.Context, name string, articleID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO collections(name,created_at) VALUES(?,?) ON CONFLICT(name) DO NOTHING`, name, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM collections WHERE name=?`, name).Scan(&id); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO collection_items(collection_id,article_id,added_at) VALUES(?,?,?)`, id, articleID, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) RemoveFromCollection(ctx context.Context, name string, articleID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM collection_items WHERE collection_id=(SELECT id FROM collections WHERE name=?) AND article_id=?`, name, articleID)
+	return err
+}
+
+func (s *Store) Collections(ctx context.Context) ([]model.Collection, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.created_at,count(ci.article_id) FROM collections c LEFT JOIN collection_items ci ON ci.collection_id=c.id GROUP BY c.id ORDER BY c.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Collection
+	for rows.Next() {
+		var c model.Collection
+		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CollectionItems(ctx context.Context, name string) ([]model.SearchResult, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count FROM collection_items ci JOIN collections c ON c.id=ci.collection_id JOIN articles a ON a.id=ci.article_id WHERE c.name=? ORDER BY ci.added_at, a.title`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.SearchResult
+	for rows.Next() {
+		var r model.SearchResult
+		if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) CountRunningJobs(ctx context.Context) (int, error) {

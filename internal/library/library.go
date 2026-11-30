@@ -173,6 +173,25 @@ func (l *Library) ExportTitle(ctx context.Context, title, format string) ([]byte
 	return export.Render(a, format)
 }
 
+func (l *Library) ExportCollection(ctx context.Context, name, format string) ([]byte, string, error) {
+	items, err := l.Store.CollectionItems(ctx, name)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(items) == 0 {
+		return nil, "", fmt.Errorf("collection %q is empty or does not exist", name)
+	}
+	var articles []model.Article
+	for _, item := range items {
+		a, err := l.Store.GetArticleByID(ctx, item.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		articles = append(articles, a)
+	}
+	return export.RenderCollection(name, articles, format)
+}
+
 func (l *Library) Markdown(ctx context.Context, id int64) (string, error) {
 	a, err := l.Store.GetArticleByID(ctx, id)
 	if err != nil {

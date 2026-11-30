@@ -99,6 +99,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 		newExportCmd(),
 		newPrintCmd(),
 		newBookmarkCmd(),
+		newCollectionCmd(),
 		newHistoryCmd(),
 		newRandomCmd(),
 		newServeCmd(),
@@ -582,19 +583,27 @@ func newCopyCmd() *cobra.Command {
 }
 
 func newExportCmd() *cobra.Command {
-	var format, out string
+	var format, out, collection string
 	cmd := &cobra.Command{
-		Use:   "export TITLE",
-		Short: "Export an article as HTML, Markdown or plain text",
-		Args:  cobra.MinimumNArgs(1),
+		Use:   "export [TITLE]",
+		Short: "Export an article or collection as HTML, Markdown or text",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
 			if err != nil {
 				return err
 			}
 			defer a.close()
-			title := strings.Join(args, " ")
-			data, ext, err := a.lib.ExportTitle(context.Background(), title, format)
+			var data []byte
+			var ext string
+			if collection != "" {
+				data, ext, err = a.lib.ExportCollection(context.Background(), collection, format)
+			} else {
+				if len(args) == 0 {
+					return fmt.Errorf("provide an article title or --collection")
+				}
+				data, ext, err = a.lib.ExportTitle(context.Background(), strings.Join(args, " "), format)
+			}
 			if err != nil {
 				return err
 			}
@@ -614,6 +623,93 @@ func newExportCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&format, "format", "md", "html, md or txt")
 	cmd.Flags().StringVarP(&out, "out", "o", "", "output path (default stdout)")
+	cmd.Flags().StringVar(&collection, "collection", "", "export a named collection")
+	return cmd
+}
+
+func newCollectionCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "collection", Short: "Manage named reading collections"}
+	add := &cobra.Command{
+		Use:   "add NAME TITLE...",
+		Short: "Add one or more articles to a collection",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			name := args[0]
+			for _, title := range args[1:] {
+				v, err := a.lib.ViewByTitle(context.Background(), title)
+				if err != nil {
+					return fmt.Errorf("%s: %w", title, err)
+				}
+				if err := a.st.AddToCollection(context.Background(), name, v.Article.ID); err != nil {
+					return err
+				}
+				fmt.Printf("Added %s to %s\n", v.Article.Title, name)
+			}
+			return nil
+		},
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List collections",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			cs, err := a.st.Collections(context.Background())
+			if err != nil {
+				return err
+			}
+			for _, c := range cs {
+				fmt.Printf("%s (%d articles)\n", c.Name, c.Count)
+			}
+			return nil
+		},
+	}
+	show := &cobra.Command{
+		Use:   "show NAME",
+		Short: "Show articles in a collection",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			items, err := a.st.CollectionItems(context.Background(), args[0])
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				fmt.Printf("%s\n", item.Title)
+			}
+			return nil
+		},
+	}
+	remove := &cobra.Command{
+		Use:   "remove NAME TITLE",
+		Short: "Remove an article from a collection",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			v, err := a.lib.ViewByTitle(context.Background(), args[1])
+			if err != nil {
+				return err
+			}
+			return a.st.RemoveFromCollection(context.Background(), args[0], v.Article.ID)
+		},
+	}
+	cmd.AddCommand(add, list, show, remove)
 	return cmd
 }
 

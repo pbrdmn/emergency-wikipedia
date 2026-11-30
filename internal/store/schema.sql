@@ -123,3 +123,15 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_source_idx ON jobs(source_id, kind, status);
+
+CREATE TABLE IF NOT EXISTS collections (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collection_items (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    article_id    INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    added_at      TEXT NOT NULL,
+    PRIMARY KEY (collection_id, article_id)
+);
