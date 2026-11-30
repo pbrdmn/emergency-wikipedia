@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-11-30
+
+### Fixed
+
+- Search snippets are normalized to a single line, so results no longer expand
+  into multiline blocks and push the TUI header off-screen.
+- Infobox and table cells are excluded from searchable prose.
+- Long snippets are truncated to a bounded length.
+- The TUI uses the actual terminal size at startup and clamps the rendered frame
+  to the detected height.
+
+### Added
+
+- `wiki reindex` rebuilds searchable prose and the FTS index from stored HTML
+  without downloading anything.
+- Tests for multiline snippets, table-text exclusion, reindexing, and height
+  clamping.
+
 ## [0.3.1] - 2026-11-30
 
 ### Fixed
