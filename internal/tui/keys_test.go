@@ -2,6 +2,7 @@ package tui
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -121,5 +122,54 @@ func TestSDoesNotHijackSearchInput(t *testing.T) {
 	got := mm.(model)
 	if got.screen != screenHome || got.input.Value() != "s" {
 		t.Fatalf("s in search input: screen=%d value=%q", got.screen, got.input.Value())
+	}
+}
+
+func TestLinkPickerDefaultsToAvailableLinks(t *testing.T) {
+	m := model{}
+	for i := 0; i < 4; i++ {
+		m.links = append(m.links, appmodel.Link{TargetTitle: "Available", TargetID: 1, TargetSlug: "available"})
+	}
+	for i := 0; i < 10; i++ {
+		m.links = append(m.links, appmodel.Link{TargetTitle: "Missing"})
+	}
+	if got := len(m.filteredLinks()); got != 4 {
+		t.Fatalf("default links = %d, want 4", got)
+	}
+	m.showMissingLinks = true
+	if got := len(m.filteredLinks()); got != 14 {
+		t.Fatalf("all links = %d, want 14", got)
+	}
+}
+
+func TestLinkPickerFilter(t *testing.T) {
+	m := model{links: []appmodel.Link{
+		{TargetTitle: "Netflix", TargetID: 1, TargetSlug: "netflix"},
+		{TargetTitle: "Instagram", TargetID: 1, TargetSlug: "instagram"},
+	}}
+	m.linkInput.SetValue("net")
+	if got := len(m.filteredLinks()); got != 1 || m.filteredLinks()[0].TargetTitle != "Netflix" {
+		t.Fatalf("unexpected filtered links: %#v", m.filteredLinks())
+	}
+}
+
+func TestSpacePagesArticleDown(t *testing.T) {
+	m := model{screen: screenArticle}
+	m.viewport.Width = 80
+	m.viewport.Height = 5
+	var lines []string
+	for i := 0; i < 40; i++ {
+		lines = append(lines, "line")
+	}
+	m.viewport.SetContent(strings.Join(lines, "\n"))
+	mm, _ := m.updateArticleScreen(keyRunes(" "))
+	m = mm.(model)
+	if m.viewport.YOffset == 0 {
+		t.Fatal("space did not page the article down")
+	}
+	m.viewport.SetYOffset(20)
+	mm, _ = m.updateArticleScreen(keyRunes("B"))
+	if got := mm.(model).viewport.YOffset; got >= 20 {
+		t.Fatalf("B did not page the article up: offset=%d", got)
 	}
 }

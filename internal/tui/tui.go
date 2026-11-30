@@ -35,28 +35,34 @@ const (
 	screenHelp
 )
 
+type Fetcher func(context.Context, string) (appmodel.Article, error)
+
 type model struct {
-	lib *library.Library
-	ctx context.Context
+	lib     *library.Library
+	ctx     context.Context
+	fetcher Fetcher
 
 	w, h        int
 	screen      screen
 	prev        screen
 	articleRoot screen
 
-	input    textinput.Model
-	viewport viewport.Model
+	input     textinput.Model
+	linkInput textinput.Model
+	viewport  viewport.Model
 
-	stats        appmodel.Stats
-	results      []appmodel.SearchResult
-	selected     int
-	lastQuery    string
-	article      library.ArticleView
-	markdown     string
-	links        []appmodel.Link
-	articleStack []articleState
-	bookmarks    []store.Bookmark
-	history      []store.HistoryEntry
+	stats            appmodel.Stats
+	results          []appmodel.SearchResult
+	selected         int
+	lastQuery        string
+	article          library.ArticleView
+	markdown         string
+	links            []appmodel.Link
+	showMissingLinks bool
+	linkFiltering    bool
+	articleStack     []articleState
+	bookmarks        []store.Bookmark
+	history          []store.HistoryEntry
 
 	status    string
 	err       error
@@ -96,7 +102,7 @@ type historyMsg struct {
 type statusMsg string
 type errMsg struct{ err error }
 
-func Run(ctx context.Context, lib *library.Library) error {
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher) error {
 	ti := textinput.New()
 	ti.Placeholder = "Search the offline library…"
 	ti.CharLimit = 200
@@ -106,7 +112,11 @@ func Run(ctx context.Context, lib *library.Library) error {
 	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 && h > 0 {
 		initialW, initialH = w, h
 	}
-	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: initialW, h: initialH, showImage: true}
+	li := textinput.New()
+	li.Placeholder = "Filter links…"
+	li.CharLimit = 100
+	li.Width = 50
+	m := model{lib: lib, ctx: ctx, fetcher: fetcher, input: ti, linkInput: li, screen: screenHome, w: initialW, h: initialH, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -429,6 +439,10 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prev = screenArticle
 		m.screen = screenLinks
 		m.selected = 0
+		m.showMissingLinks = false
+		m.linkFiltering = false
+		m.linkInput.SetValue("")
+		m.linkInput.Blur()
 		return m, nil
 	case "i":
 		if len(m.article.Article.Image) == 0 {
@@ -444,6 +458,12 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.status = "Lead image hidden"
 		}
+		return m, nil
+	case " ":
+		m.viewport.PageDown()
+		return m, nil
+	case "shift+space", "B":
+		m.viewport.PageUp()
 		return m, nil
 	case "j":
 		m.viewport.LineDown(1)
@@ -531,31 +551,79 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.linkFiltering {
+		switch msg.String() {
+		case "esc":
+			m.linkFiltering = false
+			m.linkInput.SetValue("")
+			m.linkInput.Blur()
+			m.selected = 0
+		case "enter":
+			m.linkFiltering = false
+			m.linkInput.Blur()
+		default:
+			var cmd tea.Cmd
+			m.linkInput, cmd = m.linkInput.Update(msg)
+			m.selected = 0
+			return m, cmd
+		}
+		return m, nil
+	}
+	items := m.filteredLinks()
 	switch msg.String() {
 	case "q", "esc", "h":
 		m.screen = screenArticle
 		return m, nil
+	case "m":
+		m.showMissingLinks = !m.showMissingLinks
+		m.selected = 0
+		if m.showMissingLinks {
+			m.status = "Showing missing links"
+		} else {
+			m.status = "Showing links available offline"
+		}
+		return m, nil
+	case "/":
+		m.linkFiltering = true
+		m.linkInput.Focus()
+		return m, nil
 	case "up", "k":
 		m.selected--
 		if m.selected < 0 {
-			m.selected = max(0, len(m.links)-1)
+			m.selected = max(0, len(items)-1)
 		}
 	case "down", "j":
 		m.selected++
-		if len(m.links) > 0 && m.selected >= len(m.links) {
+		if len(items) > 0 && m.selected >= len(items) {
 			m.selected = 0
 		}
 	case "g":
 		m.selected = 0
 	case "G":
-		m.selected = max(0, len(m.links)-1)
-	case "l", "enter":
-		if len(m.links) == 0 {
+		m.selected = max(0, len(items)-1)
+	case "f":
+		if len(items) == 0 {
 			return m, nil
 		}
-		link := m.links[m.selected]
+		link := items[m.selected]
+		if link.TargetID > 0 && link.TargetSlug != "" {
+			return m, nil
+		}
+		if m.fetcher == nil {
+			m.status = "Online fetching is not available"
+			return m, nil
+		}
+		m.pushArticle()
+		m.loading = true
+		m.status = "Fetching " + link.TargetTitle + "…"
+		return m, m.fetchArticle(link.TargetTitle)
+	case "l", "enter":
+		if len(items) == 0 {
+			return m, nil
+		}
+		link := items[m.selected]
 		if link.TargetID == 0 || link.TargetSlug == "" {
-			m.status = "Not in this edition: " + link.TargetTitle
+			m.status = "Not in this edition: " + link.TargetTitle + "  (press f to fetch)"
 			return m, nil
 		}
 		m.pushArticle()
@@ -567,6 +635,45 @@ func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.screen = screenHelp
 	}
 	return m, nil
+}
+
+func (m model) filteredLinks() []appmodel.Link {
+	q := strings.ToLower(strings.TrimSpace(m.linkInput.Value()))
+	var internal, missing []appmodel.Link
+	for _, l := range m.links {
+		if q != "" && !strings.Contains(strings.ToLower(l.TargetTitle), q) && !strings.Contains(strings.ToLower(l.Anchor), q) {
+			continue
+		}
+		if l.TargetID > 0 && l.TargetSlug != "" {
+			internal = append(internal, l)
+		} else {
+			missing = append(missing, l)
+		}
+	}
+	if m.showMissingLinks {
+		return append(internal, missing...)
+	}
+	return internal
+}
+
+func (m model) fetchArticle(title string) tea.Cmd {
+	return func() tea.Msg {
+		if m.fetcher == nil {
+			return errMsg{fmt.Errorf("online fetching is not available")}
+		}
+		a, err := m.fetcher(m.ctx, title)
+		if err != nil {
+			return errMsg{err}
+		}
+		v, err := m.lib.ViewBySlug(m.ctx, a.Slug)
+		if err != nil {
+			return errMsg{err}
+		}
+		_ = m.lib.RecordView(m.ctx, v.Article.ID)
+		md, _ := render.TerminalMarkdown(v.Article.HTML, max(30, m.termWidth()-8))
+		links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
+		return articleMsg{view: v, markdown: md, links: links}
+	}
 }
 
 func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
@@ -814,23 +921,48 @@ func (m model) viewLinks() string {
 			internal++
 		}
 	}
-	fmt.Fprintf(&b, "  Links in this article (%d internal, %d missing)\n\n", internal, len(m.links)-internal)
-	if len(m.links) == 0 {
-		b.WriteString("  No links found in this article.\n")
+	mode := "available offline"
+	if m.showMissingLinks {
+		mode = "all"
+	}
+	fmt.Fprintf(&b, "  Links in this article — %d available, %d missing (%s)\n", internal, len(m.links)-internal, mode)
+	if m.linkFiltering || m.linkInput.Value() != "" {
+		b.WriteString("  Filter: " + m.linkInput.View() + "\n")
+	}
+	b.WriteString("\n")
+	items := m.filteredLinks()
+	if len(items) == 0 {
+		if m.showMissingLinks {
+			b.WriteString("  No links matched.\n")
+		} else if len(m.links) > 0 {
+			b.WriteString("  No links available offline. Press m to show missing links.\n")
+		} else {
+			b.WriteString("  No links found in this article.\n")
+		}
 		return b.String()
 	}
 	height, width := m.termHeight(), m.termWidth()
 	perPage := listPageSize(height, m.status != "", true)
-	start, end := visibleWindow(len(m.links), m.selected, perPage)
+	if m.linkFiltering || m.linkInput.Value() != "" {
+		perPage = max(1, perPage-1)
+	}
+	if m.selected >= len(items) {
+		m.selected = 0
+	}
+	start, end := visibleWindow(len(items), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
-		link := m.links[i]
-		label := truncate(link.TargetTitle, max(20, width-16))
+		link := items[i]
+		label := link.TargetTitle
+		if link.Anchor != "" && !strings.EqualFold(strings.TrimSpace(link.Anchor), link.TargetTitle) {
+			label += "  · “" + truncate(link.Anchor, 32) + "”"
+		}
 		if link.TargetID == 0 || link.TargetSlug == "" {
 			label += "  · missing"
 		}
+		label = truncate(label, max(20, width-16))
 		if i == m.selected {
 			label = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + label)
 		} else {
@@ -838,8 +970,8 @@ func (m model) viewLinks() string {
 		}
 		b.WriteString(label + "\n")
 	}
-	if end < len(m.links) {
-		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.links)-end)))
+	if end < len(items) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(items)-end)))
 	}
 	return b.String()
 }
@@ -860,6 +992,8 @@ func (m model) viewHelp() string {
   j/k, ↑/↓     move selection or scroll
   l / enter    open selected item
   L            choose a link while reading
+  space        page down
+  shift+space  page up (B also works in terminals without shift+space)
   ctrl+d/u     half-page scroll
   b            toggle bookmark
   c            copy article as Markdown
@@ -887,7 +1021,7 @@ func (m model) hints() string {
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:
-		return "j/k select · l/enter follow · h back · ? help · ctrl+q quit"
+		return "j/k select · l open · f fetch missing · m missing · / filter · h back · ? help"
 	default:
 		return "esc back · ctrl+c quit"
 	}

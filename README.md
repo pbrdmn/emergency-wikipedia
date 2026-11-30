@@ -27,8 +27,8 @@ wiki serve         # web UI at http://127.0.0.1:8080
 - **Article reader** with a compact terminal rendering, quick-facts infoboxes,
   lead images, table of contents, tables, math, references, backlinks and
   missing-article placeholders.
-- **Terminal UI** with search, reading, link picker, bookmarks, history, copy,
-  Markdown export and print view.
+- **Terminal UI** with search, reading, a filtered link picker with fetch-on-demand,
+  bookmarks, history, copy, Markdown export and print view.
 - **Web UI** with HTMX search, responsive layout, dark/light themes, bookmarking,
   copy and export buttons.
 - **Offline-first**: no CDN, no remote assets, no background network access while
@@ -92,6 +92,21 @@ Useful flags:
 The build is resumable: if interrupted, run the same command again. Existing articles are skipped unless `--refresh` is used.
 
 The command reports four phases: pageview ranking, title resolution, article fetching, and link/search indexing. Use `--progress plain` for line-based logs or `--progress none` for no progress output. Run `wiki download --help` for full flag descriptions and examples.
+
+### Link picker
+
+Inside an article, press `l` or `L`:
+
+```text
+j/k      select
+l/Enter  open an available link
+f        fetch a missing article and open it
+m        show/hide missing links
+/        filter links
+h        back
+```
+
+Missing links are hidden by default so the offline-available links stay useful.
 
 ### Add lead images to an existing library
 

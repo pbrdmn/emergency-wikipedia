@@ -22,6 +22,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/config"
 	"github.com/pbrdmn/emergency-wikipedia/internal/ingest"
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 	"github.com/pbrdmn/emergency-wikipedia/internal/progress"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 	"github.com/pbrdmn/emergency-wikipedia/internal/tui"
@@ -695,7 +696,11 @@ func runTUI(cmd *cobra.Command) error {
 	defer a.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return tui.Run(ctx, a.lib)
+	ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+	fetcher := func(ctx context.Context, title string) (model.Article, error) {
+		return ing.FetchTitle(ctx, title, 0)
+	}
+	return tui.Run(ctx, a.lib, fetcher)
 }
 
 func newStatsCmd() *cobra.Command {
