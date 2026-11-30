@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.1] - 2026-12-01
+
+### Fixed
+
+- Schema migrations now add missing `articles.image*` columns for databases
+  created before image attribution support, regardless of the recorded schema
+  version.
+- Added a regression test that drops `image_source`, reopens the database, and
+  verifies the column is restored.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added

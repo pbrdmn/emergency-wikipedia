@@ -76,20 +76,22 @@ func (s *Store) migrate() error {
 		_, _ = s.db.Exec(`DROP TRIGGER IF EXISTS articles_au`)
 		_, _ = s.db.Exec(`DROP TABLE IF EXISTS articles_fts`)
 	}
-	if version > 0 && version < 3 {
-		for _, col := range []struct{ name, def string }{
-			{"image", "BLOB"},
-			{"image_mime", "TEXT NOT NULL DEFAULT ''"},
-			{"image_alt", "TEXT NOT NULL DEFAULT ''"},
-			{"image_source", "TEXT NOT NULL DEFAULT ''"},
-		} {
-			if !s.hasColumn("articles", col.name) {
-				_, _ = s.db.Exec(fmt.Sprintf("ALTER TABLE articles ADD COLUMN %s %s", col.name, col.def))
-			}
-		}
-	}
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
+	}
+	// Ensure late additions to the articles table exist even for databases
+	// created by older releases. This is intentionally idempotent.
+	for _, col := range []struct{ name, def string }{
+		{"image", "BLOB"},
+		{"image_mime", "TEXT NOT NULL DEFAULT ''"},
+		{"image_alt", "TEXT NOT NULL DEFAULT ''"},
+		{"image_source", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if !s.hasColumn("articles", col.name) {
+			if _, err := s.db.Exec(fmt.Sprintf("ALTER TABLE articles ADD COLUMN %s %s", col.name, col.def)); err != nil {
+				return fmt.Errorf("migrate articles.%s: %w", col.name, err)
+			}
+		}
 	}
 	_, _ = s.db.Exec(`PRAGMA user_version = 6`)
 	return nil

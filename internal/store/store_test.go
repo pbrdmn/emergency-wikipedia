@@ -261,3 +261,26 @@ func TestCollections(t *testing.T) {
 		t.Fatalf("remove failed: %#v", items)
 	}
 }
+
+func TestMigrateImageSourceColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "migrate.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`ALTER TABLE articles DROP COLUMN image_source`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`PRAGMA user_version = 5`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if !st2.hasColumn("articles", "image_source") {
+		t.Fatal("image_source column was not restored")
+	}
+}
