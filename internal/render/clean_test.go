@@ -59,3 +59,16 @@ func TestCleanIgnoresNonArticleNamespaces(t *testing.T) {
 		t.Errorf("non-article link should be unwrapped, got %s", res.HTML)
 	}
 }
+
+func TestCleanKeepsReferenceList(t *testing.T) {
+	raw := `<div class="mw-parser-output"><p>Body<a href="#cite_note-1">[1]</a></p><div class="mw-references-columns"><ol class="references"><li id="cite_note-1">A source <a href="#cite_ref-1">↑</a></li></ol></div></div>`
+	res, err := Clean(raw, "Test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`id="cite_note-1"`, `class="references"`, `href="#cite_ref-1"`} {
+		if !strings.Contains(res.HTML, want) {
+			t.Errorf("references lost %q:\n%s", want, res.HTML)
+		}
+	}
+}

@@ -1,7 +1,23 @@
 (function () {
   const root = document.documentElement;
+  const toggle = document.getElementById("theme-toggle");
+
+  function applyTheme(theme) {
+    root.dataset.theme = theme;
+    if (toggle) {
+      toggle.textContent = theme === "dark" ? "☀" : "☾";
+      toggle.setAttribute("aria-label", theme === "dark" ? "Switch to light theme" : "Switch to dark theme");
+      toggle.setAttribute("title", theme === "dark" ? "Switch to light theme" : "Switch to dark theme");
+    }
+  }
+
   const saved = localStorage.getItem("ew-theme");
-  if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+  if (saved === "light" || saved === "dark") {
+    applyTheme(saved);
+  } else if (toggle) {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    applyTheme(dark ? "dark" : "light");
+  }
 
   function toast(text) {
     let el = document.querySelector(".toast");
@@ -19,9 +35,9 @@
   document.addEventListener("click", async (e) => {
     const t = e.target.closest("#theme-toggle");
     if (t) {
-      const dark = root.dataset.theme ? root.dataset.theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-      root.dataset.theme = dark ? "light" : "dark";
-      localStorage.setItem("ew-theme", root.dataset.theme);
+      const next = root.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+      localStorage.setItem("ew-theme", next);
       return;
     }
     const copy = e.target.closest("[data-copy-slug]");

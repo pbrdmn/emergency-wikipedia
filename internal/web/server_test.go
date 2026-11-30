@@ -320,3 +320,17 @@ func TestFetchLinksButtonAndJobPages(t *testing.T) {
 		t.Fatalf("job status: %d %s", code, statusBody)
 	}
 }
+
+func TestSameOriginLoopbackAliases(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/fetch-links", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if !sameOrigin(req) {
+		t.Fatal("localhost/127.0.0.1 loopback alias should be same-origin")
+	}
+	req.Header.Set("Origin", "https://evil.example")
+	if sameOrigin(req) {
+		t.Fatal("cross-origin request should be rejected")
+	}
+}

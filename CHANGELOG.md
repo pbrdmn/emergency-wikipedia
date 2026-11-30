@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-01
+
+### Fixed
+
+- Reference lists are preserved during HTML cleaning, restoring `#cite_note-*`
+  footnote targets and `#cite_ref-*` backlinks.
+- Theme toggle now applies the complete light-theme variable set and updates its
+  icon/aria-label.
+- Local web fetches now accept localhost/127.0.0.1 origin aliases instead of
+  rejecting them as cross-origin.
+- Cross-origin rejections are logged with the origin, host and fetch-site values.
+- Added regression tests for references, loopback origins, and theme behavior.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

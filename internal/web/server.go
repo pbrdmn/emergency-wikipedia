@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -265,6 +266,7 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 
 func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
+		s.logf("fetch: rejected origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
 		http.Error(w, "cross-origin fetch rejected", http.StatusForbidden)
 		return
 	}
@@ -331,18 +333,35 @@ func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
 }
 
 func sameOrigin(r *http.Request) bool {
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || !strings.EqualFold(u.Host, r.Host) {
-			return false
-		}
-	}
-	switch r.Header.Get("Sec-Fetch-Site") {
-	case "", "same-origin", "none":
-	default:
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
 	}
-	return true
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	// Localhost aliases are common when the server is opened via localhost but
+	// the Host header uses 127.0.0.1 (or vice versa).
+	return isLoopbackHost(u.Hostname()) && isLoopbackHost(hostname(r.Host))
+}
+
+func hostname(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func (s *Server) missing(w http.ResponseWriter, r *http.Request) {
@@ -431,6 +450,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
+		s.logf("fetch-links: rejected origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
 		http.Error(w, "cross-origin job rejected", http.StatusForbidden)
 		return
 	}

@@ -54,7 +54,7 @@ func Clean(rawHTML, title string, base *url.URL, resolve Resolver) (Result, erro
 	root.Find("script,style,link,meta,base,noscript,iframe,object,embed,form,input,button,textarea,select").Remove()
 	root.Find("img,picture,video,audio,source,track,map,svg,canvas").Remove()
 	root.Find("figure,.thumb,.gallery,.mw-file-description").Remove()
-	root.Find(".mw-editsection,.navbox,.vertical-navbox,.navbox-styles,.metadata,.ambox,.sistersitebox,.mw-empty-elt,.catlinks,.printfooter,.mw-jump-link,.mw-indicators,.shortdescription,.mw-references-columns").Remove()
+	root.Find(".mw-editsection,.navbox,.vertical-navbox,.navbox-styles,.metadata,.ambox,.sistersitebox,.mw-empty-elt,.catlinks,.printfooter,.mw-jump-link,.mw-indicators,.shortdescription").Remove()
 	root.Find(".mw-parser-output .mw-empty-elt").Remove()
 	root.Find("tr").Each(func(_ int, s *goquery.Selection) {
 		if strings.TrimSpace(s.Text()) == "" && s.Find("a").Length() == 0 {
