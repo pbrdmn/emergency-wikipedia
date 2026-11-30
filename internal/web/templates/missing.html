@@ -8,6 +8,7 @@
     <form action="/fetch" method="post" hx-post="/fetch" hx-target="#fetch-status" hx-swap="innerHTML"
           hx-indicator="#fetch-spinner" hx-disabled-elt="button">
       <input type="hidden" name="title" value="{{.Title}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
       <button class="action-btn primary" type="submit">Fetch and open</button>
       <span id="fetch-spinner" class="htmx-indicator fetch-spinner" role="status">Fetching from Wikipedia…</span>
     </form>

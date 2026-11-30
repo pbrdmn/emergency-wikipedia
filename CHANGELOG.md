@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.3] - 2026-12-01
+
+### Added
+
+- CSRF tokens for web fetch and fetch-links forms.
+- `X-CSRF-Token` support for programmatic clients.
+- Valid CSRF requests are accepted even when a sandboxed page sends
+  `Origin: null`.
+
+### Fixed
+
+- Web fetch forms no longer depend on `Origin`/`Sec-Fetch-Site` headers that
+  browsers or sandboxed wrappers report inconsistently.
+- Missing/invalid CSRF requests are rejected and logged with origin/host/site
+  details.
+- Added tests for null-origin CSRF fetches, missing/invalid tokens, form tokens,
+  and loopback origin handling.
+
 ## [0.7.2] - 2026-12-01
 
 ### Fixed

@@ -2,8 +2,11 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +67,7 @@ type pageData struct {
 	JobArticleSlug   string
 	JobRunning       bool
 	JobPercent       int
+	CSRF             string
 }
 
 type Fetcher func(context.Context, string) (model.Article, error)
@@ -80,6 +84,7 @@ type Server struct {
 	fetchGroup  singleflight.Group
 	logger      *log.Logger
 	logRequests bool
+	csrf        string
 	pages       map[string]*template.Template
 	partials    *template.Template
 }
@@ -99,7 +104,7 @@ func New(lib *library.Library, fetcher Fetcher, jobs JobManager) (*Server, error
 		},
 		"lower": strings.ToLower,
 	}
-	s := &Server{lib: lib, fetcher: fetcher, jobs: jobs, logger: log.Default(), pages: make(map[string]*template.Template)}
+	s := &Server{lib: lib, fetcher: fetcher, jobs: jobs, logger: log.Default(), csrf: newCSRFToken(), pages: make(map[string]*template.Template)}
 	for _, name := range pageNames {
 		t, err := template.New("base").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
 		if err != nil {
@@ -155,7 +160,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) baseData(ctx context.Context) pageData {
-	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil, JobsAvailable: s.jobs != nil}
+	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil, JobsAvailable: s.jobs != nil, CSRF: s.csrf}
 	ed, err := s.lib.Edition(ctx)
 	if err == nil {
 		d.Edition = ed
@@ -265,17 +270,17 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 }
 
 func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		s.logf("fetch: rejected origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
-		http.Error(w, "cross-origin fetch rejected", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	if !s.validCSRF(r) {
+		s.logf("fetch: rejected csrf=missing/invalid origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
 		return
 	}
 	if s.fetcher == nil {
 		http.Error(w, "online fetching is not available", http.StatusServiceUnavailable)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
@@ -330,6 +335,28 @@ func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
 		return
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func newCSRFToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func (s *Server) validCSRF(r *http.Request) bool {
+	if s.csrf == "" {
+		return false
+	}
+	got := r.FormValue("csrf")
+	if got == "" {
+		got = r.Header.Get("X-CSRF-Token")
+	}
+	if len(got) != len(s.csrf) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.csrf)) == 1
 }
 
 func sameOrigin(r *http.Request) bool {
@@ -447,17 +474,17 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		s.logf("fetch-links: rejected origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
-		http.Error(w, "cross-origin job rejected", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	if !s.validCSRF(r) {
+		s.logf("fetch-links: rejected csrf=missing/invalid origin=%q host=%q site=%q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site"))
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
 		return
 	}
 	if s.jobs == nil {
 		http.Error(w, "background link fetching is not available", http.StatusServiceUnavailable)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
 	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)

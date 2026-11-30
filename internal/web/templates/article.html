@@ -21,6 +21,7 @@
       {{if and .JobsAvailable .MissingLinks}}
       <form class="inline-form" action="/fetch-links" method="post">
         <input type="hidden" name="article_id" value="{{.Article.ID}}">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
         <button class="action-btn" type="submit">Fetch missing links ({{.MissingLinks}})</button>
       </form>
       {{end}}

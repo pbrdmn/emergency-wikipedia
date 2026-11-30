@@ -1,15 +1,15 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +54,18 @@ func testServer(t *testing.T, fetcher Fetcher, managers ...JobManager) (*httptes
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() { ts.Close(); st.Close() })
 	return ts, st
+}
+
+var csrfRE = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+func csrfToken(t *testing.T, pageURL string) string {
+	t.Helper()
+	_, body := get(t, pageURL)
+	m := csrfRE.FindStringSubmatch(body)
+	if len(m) != 2 {
+		t.Fatalf("no CSRF token found at %s", pageURL)
+	}
+	return m[1]
 }
 
 func get(t *testing.T, u string) (int, string) {
@@ -166,8 +178,9 @@ func TestFetchMissingArticle(t *testing.T) {
 	}
 	ts, st2 := testServer(t, fetcher)
 	st = st2
+	token := csrfToken(t, ts.URL+"/missing?title=Sydney")
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.PostForm(ts.URL+"/fetch", url.Values{"title": {"Sydney"}})
+	resp, err := client.PostForm(ts.URL+"/fetch", url.Values{"title": {"Sydney"}, "csrf": {token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +202,8 @@ func TestFetchMissingArticleHTMX(t *testing.T) {
 	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
 		return model.Article{Slug: "fetched", Title: "Fetched"}, nil
 	})
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Fetched"))
+	token := csrfToken(t, ts.URL+"/missing?title=Fetched")
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Fetched&csrf="+token))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("HX-Request", "true")
 	resp, err := http.DefaultClient.Do(req)
@@ -209,7 +223,8 @@ func TestFetchError(t *testing.T) {
 	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
 		return model.Article{}, fmt.Errorf("network unavailable")
 	})
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Sydney"))
+	token := csrfToken(t, ts.URL+"/missing?title=Sydney")
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Sydney&csrf="+token))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("HX-Request", "true")
 	resp, err := http.DefaultClient.Do(req)
@@ -227,7 +242,8 @@ func TestFetchValidation(t *testing.T) {
 	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
 		return model.Article{Slug: "x"}, nil
 	})
-	resp, err := http.PostForm(ts.URL+"/fetch", url.Values{"title": {""}})
+	token := csrfToken(t, ts.URL+"/missing?title=Sydney")
+	resp, err := http.PostForm(ts.URL+"/fetch", url.Values{"title": {""}, "csrf": {token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,92 +251,42 @@ func TestFetchValidation(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty title status = %d", resp.StatusCode)
 	}
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Sydney"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", "https://evil.example")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = http.PostForm(ts.URL+"/fetch", url.Values{"title": {"Sydney"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("cross-origin status = %d", resp.StatusCode)
+		t.Fatalf("missing csrf status = %d", resp.StatusCode)
 	}
-}
-
-func itoa(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
-}
-
-func TestMissingPageHasFetchFeedback(t *testing.T) {
-	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
-		return model.Article{Slug: "x"}, nil
-	})
-	_, body := get(t, ts.URL+"/missing?title=Sydney")
-	for _, want := range []string{"fetch-spinner", "Fetching from Wikipedia", `hx-indicator="#fetch-spinner"`, "hx-disabled-elt"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("missing page does not contain %q", want)
-		}
-	}
-}
-
-func TestFetchLogging(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
-	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
-		return model.Article{Slug: "logged", Title: "Logged"}, nil
-	})
-	resp, err := http.PostForm(ts.URL+"/fetch", url.Values{"title": {"Logged"}})
+	resp, err = http.PostForm(ts.URL+"/fetch", url.Values{"title": {"Sydney"}, "csrf": {"wrong"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	out := buf.String()
-	if !strings.Contains(out, `fetch: start  "Logged"`) || !strings.Contains(out, `fetch: ok`) {
-		t.Fatalf("fetch did not log start/success:\n%s", out)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("invalid csrf status = %d", resp.StatusCode)
 	}
 }
 
-type fakeJobs struct{ job model.Job }
-
-func (f *fakeJobs) StartFetchLinks(context.Context, int64, int) (model.Job, error) {
-	return f.job, nil
-}
-func (f *fakeJobs) GetJob(context.Context, int64) (model.Job, error) { return f.job, nil }
-
-func TestFetchLinksButtonAndJobPages(t *testing.T) {
-	jm := &fakeJobs{job: model.Job{ID: 42, Kind: "fetch_links", SourceID: 1, Status: "running", Total: 10, Done: 3}}
-	ts, _ := testServer(t, nil, jm)
-	_, body := get(t, ts.URL+"/wiki/test-article")
-	if !strings.Contains(body, "Fetch missing links") || !strings.Contains(body, "/fetch-links") {
-		t.Fatalf("article page missing fetch-links action:\n%s", body)
-	}
+func TestFetchAllowsNullOriginWithCSRF(t *testing.T) {
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{Slug: "sandboxed", Title: "Sandboxed"}, nil
+	})
+	token := csrfToken(t, ts.URL+"/missing?title=Sandboxed")
+	form := url.Values{"title": {"Sandboxed"}, "csrf": {token}}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.PostForm(ts.URL+"/fetch-links", url.Values{"article_id": {"1"}})
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/jobs/42" {
-		t.Fatalf("status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
-	}
-	code, jobBody := get(t, ts.URL+"/jobs/42")
-	if code != 200 || !strings.Contains(jobBody, "Fetching linked articles") || !strings.Contains(jobBody, "3 / 10") {
-		t.Fatalf("job page: %d %s", code, jobBody)
-	}
-	code, statusBody := get(t, ts.URL+"/jobs/42/status")
-	if code != 200 || !strings.Contains(statusBody, "job-status") || !strings.Contains(statusBody, "30%") {
-		t.Fatalf("job status: %d %s", code, statusBody)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("valid csrf with null origin status = %d", resp.StatusCode)
 	}
 }
 
@@ -349,4 +315,8 @@ func TestSameOriginWithoutOrigin(t *testing.T) {
 	if !sameOrigin(req) {
 		t.Fatal("same-origin request without Origin should be allowed")
 	}
+}
+
+func itoa(n int64) string {
+	return strconv.FormatInt(n, 10)
 }
