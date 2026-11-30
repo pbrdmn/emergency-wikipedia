@@ -173,9 +173,7 @@ func Clean(rawHTML, title string, base *url.URL, resolve Resolver) (Result, erro
 	}
 	out = `<div class="mw-parser-output">` + out + `</div>`
 
-	textSel := root.Clone()
-	textSel.Find("sup.reference,ol.references,.references,.reflist,.navbox,.metadata,.mw-editsection").Remove()
-	text := cleanText(nodeText(textSel.Get(0)))
+	text := SearchText(out)
 	summary := summaryFrom(root)
 	words := len(strings.Fields(text))
 

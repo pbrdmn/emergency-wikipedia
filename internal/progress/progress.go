@@ -23,6 +23,7 @@ var phaseInfo = map[string]struct {
 	"images":     {3, "Fetching images"},
 	"linking":    {4, "Indexing links"},
 	"optimizing": {4, "Optimizing search"},
+	"reindex":    {4, "Rebuilding search"},
 }
 
 type Renderer struct {

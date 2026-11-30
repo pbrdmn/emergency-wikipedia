@@ -15,6 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/render"
 )
 
 //go:embed schema.sql
@@ -372,6 +373,7 @@ func (s *Store) Search(ctx context.Context, editionID int64, match string, limit
 		if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount, &r.Snippet, &score); err != nil {
 			return nil, err
 		}
+		r.Snippet = normalizeSnippet(r.Snippet)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -622,6 +624,57 @@ func (s *Store) LoadRemoteSearch(ctx context.Context, term string) (string, stri
 	var js, at string
 	err := s.db.QueryRowContext(ctx, `SELECT results_json,fetched_at FROM remote_searches WHERE term=?`, strings.ToLower(strings.TrimSpace(term))).Scan(&js, &at)
 	return js, at, err
+}
+
+func normalizeSnippet(s string) string {
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	out := strings.Join(strings.Fields(s), " ")
+	r := []rune(out)
+	if len(r) > 320 {
+		out = string(r[:319]) + "…"
+	}
+	return out
+}
+
+// Reindex rebuilds searchable prose for an edition from stored cleaned HTML.
+// It is used to remove table/infobox noise from libraries built before prose
+// extraction was tightened.
+func (s *Store) Reindex(ctx context.Context, editionID int64, progress func(done, total int)) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM articles WHERE edition_id=?`, editionID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	stmt, err := s.db.PrepareContext(ctx, `UPDATE articles SET text=? WHERE id=?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	for i, id := range ids {
+		a, err := s.GetArticleByID(ctx, id)
+		if err != nil {
+			return i, err
+		}
+		text := render.SearchText(a.HTML)
+		if _, err := stmt.ExecContext(ctx, text, id); err != nil {
+			return i, err
+		}
+		if progress != nil {
+			progress(i+1, len(ids))
+		}
+	}
+	return len(ids), nil
 }
 
 func (s *Store) Optimize(ctx context.Context) error {

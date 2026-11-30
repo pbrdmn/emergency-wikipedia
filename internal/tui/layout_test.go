@@ -60,3 +60,29 @@ func TestResultsViewFitsShortWindow(t *testing.T) {
 		t.Fatalf("result view used %d lines in a 12-line window:\n%s", lines, out)
 	}
 }
+
+func TestOneLineAndFitHeight(t *testing.T) {
+	if got := oneLine("a\n\nb\t c"); got != "a b c" {
+		t.Fatalf("oneLine = %q", got)
+	}
+	if got := fitHeight("a\nb\nc", 2); got != "a\nb" {
+		t.Fatalf("fitHeight = %q", got)
+	}
+	if got := fitHeight("a\nb", 5); got != "a\nb" {
+		t.Fatalf("fitHeight should not pad = %q", got)
+	}
+}
+
+func TestResultsViewCollapsesMultilineSnippet(t *testing.T) {
+	m := model{w: 80, h: 24, results: []appmodel.SearchResult{{
+		Title:   "African rank",
+		Snippet: "African rank\n\nWorld rank\n\nYear\n\nHuman Development Index\n\n0.654",
+	}}}
+	out := m.viewResults()
+	if strings.Contains(out, "African rank\n\nWorld rank") {
+		t.Fatalf("multiline snippet was not collapsed:\n%s", out)
+	}
+	if lines := strings.Count(out, "\n"); lines > 3 {
+		t.Fatalf("single result used %d lines:\n%s", lines, out)
+	}
+}

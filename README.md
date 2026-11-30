@@ -168,11 +168,22 @@ The importer supports current ZIM v6 archives with zstd, xz, bzip2 or zlib
 clusters and both old and new namespace schemes. It extracts text HTML only; media
 is ignored in text-only editions.
 
+### Rebuild the search index
+
+```bash
+wiki reindex
+```
+
+Use this after upgrading from a version that indexed table and infobox cells in
+the search body. It rebuilds searchable prose from stored HTML without
+downloading anything.
+
 ### Health and statistics
 
 ```bash
 wiki stats
 wiki doctor
+wiki doctor --fix-links
 ```
 
 ## Storage

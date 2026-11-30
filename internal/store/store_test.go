@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,5 +133,46 @@ func TestSlugify(t *testing.T) {
 	}
 	if got := Slugify("C++"); got != "c" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSnippetNormalizeAndReindex(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "snippet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{
+		EditionID: ed.ID, Title: "Table Article", Slug: "table-article",
+		HTML:    `<div class="mw-parser-output"><table class="infobox"><tr><td>Table junk value</td></tr></table><p>Useful prose about a country.</p></div>`,
+		Text:    "Table junk value\n\nUseful prose about a country.\nMore prose.",
+		Summary: "Useful prose.", WordCount: 7, Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := st.UpsertArticle(ctx, ed.ID, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Search(ctx, ed.ID, `"junk"`, 10, 0)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("pre-reindex search: %#v %v", res, err)
+	}
+	if strings.Contains(res[0].Snippet, "\n") {
+		t.Fatalf("snippet contains newline: %q", res[0].Snippet)
+	}
+	if _, err := st.Reindex(ctx, ed.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err = st.Search(ctx, ed.ID, `"junk"`, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 0 {
+		t.Fatalf("table text still searchable after reindex: %#v", res)
+	}
+	res, err = st.Search(ctx, ed.ID, `"prose"`, 10, 0)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("prose missing after reindex: %#v %v", res, err)
 	}
 }

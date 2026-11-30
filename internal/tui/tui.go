@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
@@ -100,7 +101,11 @@ func Run(ctx context.Context, lib *library.Library) error {
 	ti.CharLimit = 200
 	ti.Width = 60
 	ti.Focus()
-	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: 100, h: 32, showImage: true}
+	initialW, initialH := 100, 32
+	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 && h > 0 {
+		initialW, initialH = w, h
+	}
+	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: initialW, h: initialH, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -661,7 +666,7 @@ func (m model) View() string {
 		b.WriteString("\n " + lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render(m.err.Error()))
 	}
 	b.WriteString("\n\n " + lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(m.hints()))
-	return b.String()
+	return fitHeight(b.String(), m.termHeight())
 }
 
 func (m model) viewHome() string {
@@ -688,22 +693,23 @@ func (m model) viewResults() string {
 		return "  No local matches. Try `wiki fetch \"query\"` from a shell.\n"
 	}
 	var b strings.Builder
-	perPage := resultsPageSize(m.h, m.status != "")
+	height, width := m.termHeight(), m.termWidth()
+	perPage := resultsPageSize(height, m.status != "")
 	start, end := visibleWindow(len(m.results), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
 		r := m.results[i]
-		title := truncate(r.Title, max(20, m.w-10))
+		title := truncate(r.Title, max(20, width-10))
 		if i == m.selected {
 			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > "+title) + "\n")
 		} else {
 			b.WriteString("   " + title + "\n")
 		}
-		snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "\x01", ""), "\x02", ""))
+		snip := oneLine(strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "\x01", ""), "\x02", ""))
 		if snip != "" {
-			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render("     "+truncate(snip, max(20, m.w-10))) + "\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render("     "+truncate(snip, max(20, width-10))) + "\n")
 		}
 	}
 	if end < len(m.results) {
@@ -721,13 +727,14 @@ func (m model) viewBookmarks() string {
 	}
 	var b strings.Builder
 	b.WriteString("  Bookmarks\n\n")
-	perPage := listPageSize(m.h, m.status != "", true)
+	height, width := m.termHeight(), m.termWidth()
+	perPage := listPageSize(height, m.status != "", true)
 	start, end := visibleWindow(len(m.bookmarks), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
-		title := truncate(m.bookmarks[i].Title, max(20, m.w-10))
+		title := truncate(m.bookmarks[i].Title, max(20, width-10))
 		line := "   " + title
 		if i == m.selected {
 			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + title)
@@ -749,13 +756,14 @@ func (m model) viewHistory() string {
 	}
 	var b strings.Builder
 	b.WriteString("  Recently read\n\n")
-	perPage := listPageSize(m.h, m.status != "", true)
+	height, width := m.termHeight(), m.termWidth()
+	perPage := listPageSize(height, m.status != "", true)
 	start, end := visibleWindow(len(m.history), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
-		title := truncate(m.history[i].Title, max(20, m.w-10))
+		title := truncate(m.history[i].Title, max(20, width-10))
 		line := "   " + title
 		if i == m.selected {
 			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + title)
@@ -781,14 +789,15 @@ func (m model) viewLinks() string {
 		b.WriteString("  No links found in this article.\n")
 		return b.String()
 	}
-	perPage := listPageSize(m.h, m.status != "", true)
+	height, width := m.termHeight(), m.termWidth()
+	perPage := listPageSize(height, m.status != "", true)
 	start, end := visibleWindow(len(m.links), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
 		link := m.links[i]
-		label := truncate(link.TargetTitle, max(20, m.w-16))
+		label := truncate(link.TargetTitle, max(20, width-16))
 		if link.TargetID == 0 || link.TargetSlug == "" {
 			label += "  · missing"
 		}
@@ -849,6 +858,41 @@ func (m model) hints() string {
 	default:
 		return "esc back · ctrl+c quit"
 	}
+}
+
+func (m model) termWidth() int {
+	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
+		return w
+	}
+	if m.w > 0 {
+		return m.w
+	}
+	return 100
+}
+
+func (m model) termHeight() int {
+	if _, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && h > 0 {
+		return h
+	}
+	if m.h > 0 {
+		return m.h
+	}
+	return 30
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func fitHeight(s string, height int) string {
+	if height <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) <= height {
+		return s
+	}
+	return strings.Join(lines[:height], "\n")
 }
 
 // resultsPageSize returns how many two-line search result entries fit while

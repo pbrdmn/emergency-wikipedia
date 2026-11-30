@@ -85,6 +85,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 		newDownloadCmd(),
 		newFetchCmd(),
 		newEnrichCmd(),
+		newReindexCmd(),
 		newSearchCmd(),
 		newShowCmd(),
 		newCopyCmd(),
@@ -299,6 +300,47 @@ This is useful for libraries built before image support was enabled.`,
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 0, "maximum articles to enrich")
+	cmd.Flags().StringVar(&editionName, "edition", "default", "edition name")
+	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
+	return cmd
+}
+
+func newReindexCmd() *cobra.Command {
+	var editionName, progressMode string
+	cmd := &cobra.Command{
+		Use:   "reindex",
+		Short: "Rebuild searchable prose and the full-text index",
+		Long: `Rebuild article search text from stored cleaned HTML.
+
+Use this after upgrading from a version that indexed table and infobox cells in
+the search body. It does not download anything and preserves bookmarks/history.`,
+		Example: `  wiki reindex
+  wiki reindex --edition default`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			ed, err := a.st.EditionByName(ctx, editionName)
+			if err != nil {
+				return fmt.Errorf("edition %q not found", editionName)
+			}
+			pp := progress.New(progressMode)
+			n, err := a.st.Reindex(ctx, ed.ID, func(done, total int) {
+				pp.Update("reindex", done, total, "")
+			})
+			pp.Finish()
+			if err != nil {
+				return err
+			}
+			_ = a.st.Optimize(ctx)
+			fmt.Printf("Reindexed %d articles in edition %q.\n", n, ed.Name)
+			return nil
+		},
+	}
 	cmd.Flags().StringVar(&editionName, "edition", "default", "edition name")
 	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
 	return cmd
