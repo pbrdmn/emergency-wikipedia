@@ -243,6 +243,164 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 	return ed, err
 }
 
+func (in *Ingester) Update(ctx context.Context, opts Options) (model.Edition, error) {
+	if opts.Top <= 0 {
+		opts.Top = 10000
+	}
+	if opts.Months <= 0 {
+		opts.Months = 60
+	}
+	if opts.Jobs <= 0 {
+		opts.Jobs = 4
+	}
+	if opts.Media == "" {
+		opts.Media = "lead"
+	}
+	ed, err := in.Store.LatestEdition(ctx)
+	if err != nil {
+		return ed, fmt.Errorf("no edition to update; run wiki download first")
+	}
+	report := func(phase string, done, total int, detail string) {
+		if opts.Progress != nil {
+			opts.Progress(phase, done, total, detail)
+		}
+	}
+	if err := in.Store.SetEditionStatus(ctx, ed.ID, "building"); err != nil {
+		return ed, err
+	}
+	candidates, err := in.Client.TopCandidates(ctx, opts.Months, func(done, total int, detail string) {
+		report("ranking", done, total, detail)
+	})
+	if err != nil {
+		return ed, err
+	}
+	resolveCount := opts.Top + max(200, opts.Top/5)
+	if resolveCount > len(candidates) {
+		resolveCount = len(candidates)
+	}
+	pages, err := in.Client.ResolveTitles(ctx, candidates[:resolveCount], func(done, total int, detail string) {
+		report("resolving", done, total, detail)
+	})
+	if err != nil {
+		return ed, err
+	}
+	sort.SliceStable(pages, func(i, j int) bool { return pages[i].Views > pages[j].Views })
+	if len(pages) > opts.Top {
+		pages = pages[:opts.Top]
+	}
+	titles := make([]string, len(pages))
+	for i, p := range pages {
+		titles[i] = p.Title
+	}
+	current, err := in.Client.Revisions(ctx, titles)
+	if err != nil {
+		return ed, err
+	}
+	existing, err := in.Store.ArticleRevisions(ctx, ed.ID)
+	if err != nil {
+		return ed, err
+	}
+	known, _ := in.Store.KnownTitleSlugs(ctx, ed.ID)
+	slugs := assignSlugs(pages, known)
+	resolver := func(title string) (string, bool) {
+		slug, ok := slugs[strings.ToLower(title)]
+		return slug, ok
+	}
+	var changed []wikiapi.Page
+	for _, p := range pages {
+		if rev := current[strings.ToLower(p.Title)]; rev > 0 && existing[strings.ToLower(p.Title)] == rev {
+			continue
+		}
+		changed = append(changed, p)
+	}
+	report("fetching", 0, len(changed), fmt.Sprintf("%d unchanged", len(pages)-len(changed)))
+	var done atomic.Int64
+	var wg sync.WaitGroup
+	var firstErr error
+	var errMu sync.Mutex
+	jobs := make(chan wikiapi.Page)
+	worker := func() {
+		defer wg.Done()
+		for p := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			parsed, err := in.Client.Parse(ctx, p.Title)
+			if err == nil {
+				base, _ := url.Parse("https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(p.Title, " ", "_")))
+				res, cerr := render.Clean(parsed.HTML, parsed.Title, base, resolver)
+				if cerr != nil {
+					err = cerr
+				} else {
+					title := parsed.Title
+					if title == "" {
+						title = p.Title
+					}
+					a := &model.Article{
+						EditionID: ed.ID, PageID: parsed.PageID, Title: title,
+						Slug: slugs[strings.ToLower(title)], RevisionID: parsed.RevisionID,
+						SourceURL: "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(title, " ", "_")),
+						HTML:      res.HTML, Text: res.Text, Summary: res.Summary,
+						WordCount: res.WordCount, Rank: 0, Views: p.Views,
+						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+					}
+					if opts.Media != "none" {
+						if data, mime, alt, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+							a.Image, a.ImageMIME, a.ImageAlt = data, mime, alt
+						}
+					}
+					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
+				}
+			}
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+			n := done.Add(1)
+			report("fetching", int(n), len(changed), p.Title)
+		}
+	}
+	wg.Add(opts.Jobs)
+	for i := 0; i < opts.Jobs; i++ {
+		go worker()
+	}
+	for _, p := range changed {
+		select {
+		case <-ctx.Done():
+			break
+		case jobs <- p:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if ctx.Err() != nil {
+		_ = in.Store.SetEditionStatus(ctx, ed.ID, "partial")
+		return ed, ctx.Err()
+	}
+	report("linking", 0, 1, "")
+	_, err = in.Store.ResolveLinks(ctx, ed.ID)
+	_ = in.Store.RefreshEditionCounts(ctx, ed.ID)
+	report("linking", 1, 1, "")
+	if err != nil {
+		return ed, err
+	}
+	if len(changed) > 0 && firstErr != nil && done.Load() == 0 {
+		_ = in.Store.SetEditionStatus(ctx, ed.ID, "failed")
+		return ed, firstErr
+	}
+	_ = in.Store.SetEditionStatus(ctx, ed.ID, "ready")
+	report("optimizing", 0, 1, "")
+	_ = in.Store.Optimize(ctx)
+	report("optimizing", 1, 1, "")
+	return in.Store.EditionByName(ctx, ed.Name)
+}
+
 func assignSlugs(pages []wikiapi.Page, known map[string]string) map[string]string {
 	used := make(map[string]string)
 	out := make(map[string]string, len(known)+len(pages))

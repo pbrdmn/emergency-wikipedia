@@ -53,6 +53,7 @@ func newRoot() *cobra.Command {
 Common workflows:
   wiki download --top 1000          Fast starter edition
   wiki download --top 10000         Default full edition
+  wiki update                       Refresh changed articles only
   wiki fetch "black hole"           Add one article on demand
   wiki enrich                       Add lead images to existing articles
   wiki                              Open the terminal reader
@@ -86,6 +87,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 `)
 	root.AddCommand(
 		newDownloadCmd(),
+		newUpdateCmd(),
 		newFetchCmd(),
 		newEnrichCmd(),
 		newReindexCmd(),
@@ -184,6 +186,45 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 	cmd.Flags().IntVar(&jobs, "jobs", 4, "concurrent Wikipedia requests, 2-6 recommended")
 	cmd.Flags().StringVar(&edition, "edition", "default", "edition name; use separate names for separate libraries")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch already-cached articles instead of skipping them")
+	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
+	cmd.Flags().StringVar(&media, "media", "lead", "media policy: lead or none")
+	return cmd
+}
+
+func newUpdateCmd() *cobra.Command {
+	var top, months, jobs int
+	var progressMode, media string
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Incrementally refresh the current edition",
+		Long: `Refresh pageview rankings and fetch only articles whose revisions changed.
+Existing bookmarks, history and unchanged articles are preserved.`,
+		Example: `  wiki update
+  wiki update --top 10000 --months 60
+  wiki update --jobs 6`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			pp := progress.New(progressMode)
+			pp.Line("Updating the latest edition (top %d, %d months of pageviews).", top, months)
+			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+			ed, err := ing.Update(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Media: media, Progress: pp.Update})
+			pp.Finish()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Edition %q updated: %d articles, %d links.\n", ed.Name, ed.ArticleCount, statsLinks(ctx, a))
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&top, "top", 10000, "number of ranked articles to keep")
+	cmd.Flags().IntVar(&months, "months", 60, "months of pageview history used for ranking")
+	cmd.Flags().IntVar(&jobs, "jobs", 4, "concurrent Wikipedia requests")
 	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
 	cmd.Flags().StringVar(&media, "media", "lead", "media policy: lead or none")
 	return cmd

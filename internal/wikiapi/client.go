@@ -350,6 +350,54 @@ func (c *Client) PageImages(ctx context.Context, titles []string) (map[string]Im
 	return out, nil
 }
 
+// Revisions returns the current main-slot revision ID for each title.
+func (c *Client) Revisions(ctx context.Context, titles []string) (map[string]int64, error) {
+	const batch = 50
+	out := make(map[string]int64)
+	for start := 0; start < len(titles); start += batch {
+		end := start + batch
+		if end > len(titles) {
+			end = len(titles)
+		}
+		vals := url.Values{
+			"action":        {"query"},
+			"format":        {"json"},
+			"formatversion": {"2"},
+			"prop":          {"revisions"},
+			"rvprop":        {"ids"},
+			"titles":        {strings.Join(titles[start:end], "|")},
+		}
+		var resp struct {
+			Query struct {
+				Pages []struct {
+					Title     string `json:"title"`
+					Missing   bool   `json:"missing"`
+					Revisions []struct {
+						RevID int64 `json:"revid"`
+					} `json:"revisions"`
+				} `json:"pages"`
+			} `json:"query"`
+			Error *struct {
+				Code string `json:"code"`
+				Info string `json:"info"`
+			} `json:"error"`
+		}
+		if err := c.postJSON(ctx, c.apiURL, vals, &resp); err != nil {
+			return out, err
+		}
+		if resp.Error != nil {
+			return out, fmt.Errorf("wikipedia revisions: %s: %s", resp.Error.Code, resp.Error.Info)
+		}
+		for _, p := range resp.Query.Pages {
+			if p.Missing || len(p.Revisions) == 0 {
+				continue
+			}
+			out[strings.ToLower(p.Title)] = p.Revisions[0].RevID
+		}
+	}
+	return out, nil
+}
+
 var tagRE = regexp.MustCompile(`<[^>]+>`)
 
 func (c *Client) Search(ctx context.Context, term string, limit int) ([]model.SearchCandidate, error) {

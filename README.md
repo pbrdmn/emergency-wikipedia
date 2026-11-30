@@ -92,6 +92,13 @@ Useful flags:
 
 The build is resumable: if interrupted, run the same command again. Existing articles are skipped unless `--refresh` is used.
 
+Refresh only changed articles later with:
+
+```bash
+wiki update
+wiki update --top 10000 --months 60
+```
+
 The command reports four phases: pageview ranking, title resolution, article fetching, and link/search indexing. Use `--progress plain` for line-based logs or `--progress none` for no progress output. Run `wiki download --help` for full flag descriptions and examples.
 
 ### Fetch from the web UI

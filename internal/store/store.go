@@ -208,6 +208,24 @@ func (s *Store) RefreshEditionCounts(ctx context.Context, id int64) error {
 	return err
 }
 
+func (s *Store) ArticleRevisions(ctx context.Context, editionID int64) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT title,revision_id FROM articles WHERE edition_id=?`, editionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var title string
+		var rev int64
+		if err := rows.Scan(&title, &rev); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(title)] = rev
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) KnownTitleSlugs(ctx context.Context, editionID int64) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT title,slug FROM articles WHERE edition_id=?`, editionID)
 	if err != nil {

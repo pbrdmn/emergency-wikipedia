@@ -199,3 +199,28 @@ func TestRetryBusy(t *testing.T) {
 		t.Fatal("IsBusyError did not detect lock")
 	}
 }
+
+func TestArticleRevisions(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "revs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{
+		EditionID: ed.ID, Title: "Revision Test", Slug: "revision-test", RevisionID: 123,
+		HTML: `<div class="mw-parser-output"><p>Text.</p></div>`, Text: "Text.", Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := st.UpsertArticle(ctx, ed.ID, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := st.ArticleRevisions(ctx, ed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revs["revision test"] != 123 {
+		t.Fatalf("revisions = %#v", revs)
+	}
+}
