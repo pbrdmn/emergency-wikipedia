@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- Background fetch-all-missing-links jobs.
+- TUI link-picker `a` starts a background job for every missing linked article.
+- Web article pages show a **Fetch missing links (N)** button.
+- Web job page with HTMX-polled progress bar and completion/error state.
+- Persistent `jobs` table with total/done/failed progress.
+- Job start/completion logging.
+- Link resolution and backlink refresh after a job finishes.
+- Tests for job execution, link resolution, TUI job start, and web job pages.
+
+### Changed
+
+- The ingester exposes a no-resolve fetch path used by bulk jobs, avoiding a
+  full link-table rebuild after every article.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
