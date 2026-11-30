@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] - 2026-12-01
+
+### Fixed
+
+- Lead images now use `max-width: 100%` with auto height instead of being
+  upscaled to full width, preventing blurry rendering.
+
 ## [0.10.1] - 2026-12-01
 
 ### Fixed

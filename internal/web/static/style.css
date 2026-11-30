@@ -133,7 +133,7 @@ pre code { background: none; padding: 0; }
 .article-head h1 { font: 700 clamp(2rem, 4.5vw, 3.2rem)/1.06 var(--serif); margin: 0 0 .8rem; }
 .article-summary { font-size: 1.08rem; color: var(--muted); margin: 0 0 1rem; }
 .lead-image { margin: 1.2rem 0 1.4rem; }
-.lead-image img { width: 100%; max-height: 420px; object-fit: cover; border-radius: .6rem; border: 1px solid var(--border); }
+.lead-image img { display: block; max-width: 100%; height: auto; border-radius: .6rem; border: 1px solid var(--border); }
 .lead-image figcaption { margin-top: .4rem; color: var(--muted); font-size: .78rem; }
 .article-meta { font-size: .8rem; color: var(--muted); }
 .article-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: 1.1rem; align-items: center; }
