@@ -71,6 +71,10 @@ type pageData struct {
 	CSRF             string
 	RunningJobs      int
 	Jobs             []jobView
+	JobUpdatedAgo    string
+	JobRate          string
+	JobETA           string
+	JobStale         bool
 }
 
 type jobView struct {
@@ -78,6 +82,10 @@ type jobView struct {
 	SourceTitle string
 	SourceSlug  string
 	Percent     int
+	UpdatedAgo  string
+	Rate        string
+	ETA         string
+	Stale       bool
 }
 
 type Fetcher func(context.Context, string) (model.Article, error)
@@ -85,6 +93,8 @@ type Fetcher func(context.Context, string) (model.Article, error)
 type JobManager interface {
 	StartFetchLinks(context.Context, int64, int) (model.Job, error)
 	GetJob(context.Context, int64) (model.Job, error)
+	DeleteJob(context.Context, int64) error
+	ResumeJob(context.Context, int64) (model.Job, error)
 }
 
 type Server struct {
@@ -142,6 +152,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /jobs", s.jobsPage)
+	mux.HandleFunc("POST /jobs/{id}/delete", s.deleteJob)
+	mux.HandleFunc("POST /jobs/{id}/resume", s.resumeJob)
 	mux.HandleFunc("GET /jobs/{id}", s.job)
 	mux.HandleFunc("GET /jobs/{id}/status", s.jobStatus)
 	mux.HandleFunc("GET /bookmarks", s.bookmarks)
@@ -514,6 +526,7 @@ func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	_, _ = s.lib.Store.MarkStaleJobs(ctx, time.Now().Add(-3*time.Minute))
 	d := s.baseData(ctx)
 	d.Title = "Background jobs"
 	jobs, err := s.lib.Store.RecentJobs(ctx, 50)
@@ -530,17 +543,106 @@ func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {
 		return jobs[i].ID > jobs[j].ID
 	})
 	for _, job := range jobs {
-		v := jobView{Job: job}
-		if job.Total > 0 {
-			v.Percent = job.Done * 100 / job.Total
-		}
-		if a, err := s.lib.Store.GetArticleByID(ctx, job.SourceID); err == nil {
-			v.SourceTitle = a.Title
-			v.SourceSlug = a.Slug
-		}
+		v := makeJobView(ctx, s.lib.Store, job)
 		d.Jobs = append(d.Jobs, v)
 	}
 	s.render(w, "jobs", d)
+}
+
+func makeJobView(ctx context.Context, st *store.Store, job model.Job) jobView {
+	v := jobView{Job: job}
+	if job.Total > 0 {
+		v.Percent = job.Done * 100 / job.Total
+	}
+	if a, err := st.GetArticleByID(ctx, job.SourceID); err == nil {
+		v.SourceTitle = a.Title
+		v.SourceSlug = a.Slug
+	}
+	v.UpdatedAgo, v.Rate, v.ETA = jobTiming(job)
+	v.Stale = (job.Status == "running" || job.Status == "queued") && staleJob(job)
+	return v
+}
+
+func jobTiming(job model.Job) (updatedAgo, rate, eta string) {
+	now := time.Now()
+	if t, err := time.Parse(time.RFC3339, job.UpdatedAt); err == nil {
+		updatedAgo = humanAgo(now.Sub(t))
+	}
+	created, err := time.Parse(time.RFC3339, job.CreatedAt)
+	if err != nil || job.Done == 0 {
+		return
+	}
+	elapsed := now.Sub(created).Minutes()
+	if elapsed <= 0 {
+		return
+	}
+	r := float64(job.Done) / elapsed
+	if r > 0 {
+		rate = fmt.Sprintf("%.1f/min", r)
+		if job.Total > job.Done && (job.Status == "running" || job.Status == "queued") {
+			eta = humanDuration(time.Duration(float64(job.Total-job.Done)/r) * time.Minute)
+		}
+	}
+	return
+}
+
+func staleJob(job model.Job) bool {
+	t, err := time.Parse(time.RFC3339, job.UpdatedAt)
+	return err == nil && time.Since(t) > 3*time.Minute
+}
+
+func humanAgo(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh ago", int(d.Hours()))
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || s.jobs == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.jobs.DeleteJob(r.Context(), id); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/jobs", http.StatusSeeOther)
+}
+
+func (s *Server) resumeJob(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || s.jobs == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.jobs.ResumeJob(r.Context(), id); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", id), http.StatusSeeOther)
 }
 
 func (s *Server) job(w http.ResponseWriter, r *http.Request) {
@@ -560,15 +662,13 @@ func (s *Server) job(w http.ResponseWriter, r *http.Request) {
 	}
 	d := s.baseData(r.Context())
 	d.Title = "Background job"
+	v := makeJobView(r.Context(), s.lib.Store, job)
 	d.Job = job
 	d.JobRunning = job.Status == "queued" || job.Status == "running"
-	if job.Total > 0 {
-		d.JobPercent = job.Done * 100 / job.Total
-	}
-	if a, err := s.lib.Store.GetArticleByID(r.Context(), job.SourceID); err == nil {
-		d.JobArticleTitle = a.Title
-		d.JobArticleSlug = a.Slug
-	}
+	d.JobPercent = v.Percent
+	d.JobArticleTitle = v.SourceTitle
+	d.JobArticleSlug = v.SourceSlug
+	d.JobUpdatedAgo, d.JobRate, d.JobETA, d.JobStale = v.UpdatedAgo, v.Rate, v.ETA, v.Stale
 	s.render(w, "job", d)
 }
 
@@ -584,15 +684,13 @@ func (s *Server) jobStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.baseData(r.Context())
+	v := makeJobView(r.Context(), s.lib.Store, job)
 	d.Job = job
 	d.JobRunning = job.Status == "queued" || job.Status == "running"
-	if job.Total > 0 {
-		d.JobPercent = job.Done * 100 / job.Total
-	}
-	if a, err := s.lib.Store.GetArticleByID(r.Context(), job.SourceID); err == nil {
-		d.JobArticleTitle = a.Title
-		d.JobArticleSlug = a.Slug
-	}
+	d.JobPercent = v.Percent
+	d.JobArticleTitle = v.SourceTitle
+	d.JobArticleSlug = v.SourceSlug
+	d.JobUpdatedAgo, d.JobRate, d.JobETA, d.JobStale = v.UpdatedAgo, v.Rate, v.ETA, v.Stale
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = s.partials.ExecuteTemplate(w, "job_status", d)
 }

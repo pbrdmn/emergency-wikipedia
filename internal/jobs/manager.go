@@ -5,6 +5,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -23,14 +24,17 @@ type Manager struct {
 	fetch  FetchFunc
 	logger *log.Logger
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	active map[int64]context.CancelFunc
 }
 
 func New(st *store.Store, fetch FetchFunc, logger *log.Logger) *Manager {
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Manager{store: st, fetch: fetch, logger: logger}
+	m := &Manager{store: st, fetch: fetch, logger: logger, active: make(map[int64]context.CancelFunc)}
+	_, _ = st.MarkStaleJobs(context.Background(), time.Now().Add(-3*time.Minute))
+	return m
 }
 
 func (m *Manager) GetJob(ctx context.Context, id int64) (model.Job, error) {
@@ -78,17 +82,78 @@ func (m *Manager) StartFetchLinks(ctx context.Context, articleID int64, limit in
 		return model.Job{}, err
 	}
 	m.logger.Printf("job %d: fetch_links start article=%q total=%d", job.ID, article.Title, job.Total)
-	go m.run(job, article.Title)
+	m.launchLocked(job, article.Title, 0)
 	return job, nil
 }
 
-func (m *Manager) run(job model.Job, articleTitle string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+// DeleteJob cancels an active worker (if any) and deletes the job row.
+func (m *Manager) DeleteJob(ctx context.Context, id int64) error {
+	m.mu.Lock()
+	if cancel, ok := m.active[id]; ok {
+		cancel()
+		delete(m.active, id)
+	}
+	m.mu.Unlock()
+	return m.store.DeleteJob(ctx, id)
+}
+
+// ResumeJob restarts an interrupted or failed job from its last completed
+// payload index.
+func (m *Manager) ResumeJob(ctx context.Context, id int64) (model.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, err := m.store.GetJob(ctx, id)
+	if err != nil {
+		return job, err
+	}
+	if job.Status == "running" || job.Status == "queued" {
+		return job, nil
+	}
+	if job.Kind != "fetch_links" {
+		return job, fmt.Errorf("cannot resume job kind %q", job.Kind)
+	}
+	if job.Done >= job.Total {
+		return job, fmt.Errorf("job is already complete")
+	}
+	if _, ok := m.active[id]; ok {
+		return job, fmt.Errorf("job is already active")
+	}
+	_ = m.store.UpdateJob(ctx, id, "queued", job.Done, job.Failed, "")
+	job.Status = "queued"
+	job.Error = ""
+	articleTitle := ""
+	if article, err := m.store.GetArticleByID(ctx, job.SourceID); err == nil {
+		articleTitle = article.Title
+	}
+	m.logger.Printf("job %d: resume fetch_links article=%q start=%d/%d", job.ID, articleTitle, job.Done, job.Total)
+	m.launchLocked(job, articleTitle, job.Done)
+	return job, nil
+}
+
+func (m *Manager) launchLocked(job model.Job, articleTitle string, start int) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.active[job.ID] = cancel
+	go m.run(ctx, job, articleTitle, start)
+}
+
+func (m *Manager) run(parent context.Context, job model.Job, articleTitle string, start int) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Hour)
 	defer cancel()
+	defer func() {
+		m.mu.Lock()
+		delete(m.active, job.ID)
+		m.mu.Unlock()
+	}()
 	titles := m.store.JobTitles(job)
-	_ = m.store.UpdateJob(ctx, job.ID, "running", 0, 0, "")
-	done, failed := 0, 0
-	for _, title := range titles {
+	if start < 0 {
+		start = 0
+	}
+	if start > len(titles) {
+		start = len(titles)
+	}
+	_ = m.store.UpdateJob(ctx, job.ID, "running", start, 0, "")
+	done, failed := start, job.Failed
+	for _, title := range titles[start:] {
 		if ctx.Err() != nil {
 			break
 		}

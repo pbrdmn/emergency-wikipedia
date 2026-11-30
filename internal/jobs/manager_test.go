@@ -66,3 +66,24 @@ func TestFetchLinksJob(t *testing.T) {
 		t.Fatalf("link was not resolved: %#v", links)
 	}
 }
+
+func TestDeleteJob(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "delete.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	job, err := st.CreateJob(ctx, ed.ID, "fetch_links", 1, []string{"X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := New(st, func(context.Context, string) (model.Article, error) { return model.Article{}, nil }, log.Default())
+	if err := mgr.DeleteJob(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetJob(ctx, job.ID); err == nil {
+		t.Fatal("job was not deleted")
+	}
+}

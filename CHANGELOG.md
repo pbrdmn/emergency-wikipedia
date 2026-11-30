@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-01
+
+### Added
+
+- `×` delete action for jobs on `/jobs`.
+- Resume action for interrupted/failed/canceled jobs.
+- Active job cancellation when deleting a running job.
+- Stale-job detection using `updated_at`; stale workers are marked interrupted.
+- Rate/ETA and last-update time on the jobs pages.
+- Tests for job deletion, timing/staleness, CSRF-protected actions and resume.
+
+### Changed
+
+- Jobs are not automatically resumed after a service restart; use Resume
+  explicitly.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added

@@ -14,6 +14,10 @@
   <p>
     Status: <strong>{{.Job.Status}}</strong>
     {{if .Job.Total}} · {{.Job.Done}} / {{.Job.Total}} processed · {{.Job.Failed}} failed{{end}}
+    {{if .JobUpdatedAgo}} · updated {{.JobUpdatedAgo}}{{end}}
+    {{if .JobRate}} · {{.JobRate}}{{end}}
+    {{if .JobETA}} · eta {{.JobETA}}{{end}}
+    {{if .JobStale}} · <span class="job-stale">stalled</span>{{end}}
   </p>
   {{if .Job.Total}}
   <div class="job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="{{.Job.Total}}" aria-valuenow="{{.Job.Done}}">
@@ -29,5 +33,17 @@
     {{end}}
     {{if .JobArticleSlug}}<p><a class="action-btn" href="/wiki/{{.JobArticleSlug}}">Open article</a></p>{{end}}
   {{end}}
+  <div class="button-row left">
+    {{if or (eq .Job.Status "interrupted") (eq .Job.Status "failed") (eq .Job.Status "canceled")}}
+    <form action="/jobs/{{.Job.ID}}/resume" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="action-btn" type="submit">Resume job</button>
+    </form>
+    {{end}}
+    <form action="/jobs/{{.Job.ID}}/delete" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="action-btn danger" type="submit">Remove job</button>
+    </form>
+  </div>
 </div>
 {{end}}

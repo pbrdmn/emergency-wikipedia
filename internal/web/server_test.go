@@ -343,3 +343,87 @@ func TestJobsPageAndFooter(t *testing.T) {
 		t.Fatalf("footer missing jobs count/link:\n%s", home)
 	}
 }
+
+type fakeJobs struct {
+	job     model.Job
+	deleted bool
+	resumed bool
+}
+
+func (f *fakeJobs) StartFetchLinks(context.Context, int64, int) (model.Job, error) {
+	return f.job, nil
+}
+func (f *fakeJobs) GetJob(context.Context, int64) (model.Job, error) { return f.job, nil }
+func (f *fakeJobs) DeleteJob(context.Context, int64) error {
+	f.deleted = true
+	return nil
+}
+func (f *fakeJobs) ResumeJob(context.Context, int64) (model.Job, error) {
+	f.resumed = true
+	f.job.Status = "queued"
+	return f.job, nil
+}
+
+func TestJobControlsAndPages(t *testing.T) {
+	jm := &fakeJobs{job: model.Job{
+		ID: 42, Kind: "fetch_links", SourceID: 1, Status: "interrupted",
+		Total: 10, Done: 3, CreatedAt: time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		UpdatedAt: time.Now().Add(-4 * time.Minute).UTC().Format(time.RFC3339),
+	}}
+	ts, st := testServer(t, nil, jm)
+	ed, err := st.LatestEdition(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := st.CreateJob(context.Background(), ed.ID, "fetch_links", 1, []string{"Missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateJob(context.Background(), job.ID, "interrupted", 3, 0, "service restarted"); err != nil {
+		t.Fatal(err)
+	}
+	token := csrfToken(t, ts.URL+"/wiki/test-article")
+	_, jobsBody := get(t, ts.URL+"/jobs")
+	if !strings.Contains(jobsBody, "Fetch linked articles") || !strings.Contains(jobsBody, "Resume") || !strings.Contains(jobsBody, "Remove job") {
+		t.Fatalf("jobs page missing actions:\n%s", jobsBody)
+	}
+	_, articleBody := get(t, ts.URL+"/wiki/test-article")
+	if !strings.Contains(articleBody, `name="csrf"`) || !strings.Contains(articleBody, "Fetch missing links") {
+		t.Fatal("article page missing CSRF fetch-links form")
+	}
+
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm(ts.URL+"/jobs/42/resume", url.Values{"csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || !jm.resumed {
+		t.Fatalf("resume status=%d resumed=%v", resp.StatusCode, jm.resumed)
+	}
+	resp, err = client.PostForm(ts.URL+"/jobs/42/delete", url.Values{"csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || !jm.deleted {
+		t.Fatalf("delete status=%d deleted=%v", resp.StatusCode, jm.deleted)
+	}
+}
+
+func TestJobTimingAndStale(t *testing.T) {
+	job := model.Job{
+		Status:    "running",
+		Total:     20,
+		Done:      10,
+		CreatedAt: time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+		UpdatedAt: time.Now().Add(-4 * time.Minute).UTC().Format(time.RFC3339),
+	}
+	ago, rate, eta := jobTiming(job)
+	if ago == "" || rate == "" || eta == "" {
+		t.Fatalf("timing incomplete: %q %q %q", ago, rate, eta)
+	}
+	if !staleJob(job) {
+		t.Fatal("4-minute-old running job should be stale")
+	}
+}

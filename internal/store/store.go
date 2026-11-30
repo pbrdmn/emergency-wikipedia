@@ -664,6 +664,20 @@ func (s *Store) UpdateJob(ctx context.Context, id int64, status string, done, fa
 	return err
 }
 
+func (s *Store) DeleteJob(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) MarkStaleJobs(ctx context.Context, olderThan time.Time) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status='interrupted', error=CASE WHEN error='' THEN 'service restarted before the job completed' ELSE error END, updated_at=? WHERE status IN ('queued','running') AND updated_at < ?`, time.Now().UTC().Format(time.RFC3339), olderThan.UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 func (s *Store) JobTitles(j model.Job) []string {
 	var titles []string
 	_ = json.Unmarshal([]byte(j.Payload), &titles)

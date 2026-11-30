@@ -126,7 +126,9 @@ The web article page has a matching **Fetch missing links** button. It opens a
 background job page with a live progress bar.
 
 The web footer shows the number of running jobs and links to `/jobs`, which lists
-running and recent background jobs with source article and progress.
+running and recent background jobs with source article, progress, rate/ETA and
+last-update time. Stale jobs are marked interrupted. Interrupted jobs can be
+resumed, and any job can be removed with the `×` action.
 
 ### Add lead images to an existing library
 
