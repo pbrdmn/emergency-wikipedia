@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-12-01
+
+### Fixed
+
+- Increased SQLite busy timeout to 30 seconds and set WAL/synchronous pragmas
+  once per connection pool instead of on every connection.
+- Serialized in-process write operations to reduce self-contention.
+- Added SQLITE_BUSY/LOCKED retry with backoff for article upserts and link
+  resolution.
+- Background fetch jobs retry transient database-lock failures up to three times
+  before counting an article as failed.
+- Added regression tests for busy retries and job-level retry behavior.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

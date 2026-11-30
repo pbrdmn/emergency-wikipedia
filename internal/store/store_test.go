@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,5 +175,27 @@ func TestSnippetNormalizeAndReindex(t *testing.T) {
 	res, err = st.Search(ctx, ed.ID, `"prose"`, 10, 0)
 	if err != nil || len(res) != 1 {
 		t.Fatalf("prose missing after reindex: %#v %v", res, err)
+	}
+}
+
+func TestRetryBusy(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "retry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	attempts := 0
+	err = st.retry(context.Background(), func() error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("database is locked (5)")
+		}
+		return nil
+	})
+	if err != nil || attempts != 3 {
+		t.Fatalf("retry result err=%v attempts=%d", err, attempts)
+	}
+	if !IsBusyError(errors.New("database is locked (5)")) {
+		t.Fatal("IsBusyError did not detect lock")
 	}
 }

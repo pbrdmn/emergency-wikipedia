@@ -162,9 +162,21 @@ func (m *Manager) run(parent context.Context, job model.Job, articleTitle string
 			_ = m.store.UpdateJob(ctx, job.ID, "running", done, failed, "")
 			continue
 		}
-		if _, err := m.fetch(ctx, title); err != nil {
+		var fetchErr error
+		for attempt := 1; attempt <= 3; attempt++ {
+			_, fetchErr = m.fetch(ctx, title)
+			if fetchErr == nil || !store.IsBusyError(fetchErr) {
+				break
+			}
+			m.logger.Printf("job %d: retry %q after SQLITE_BUSY (%d/3)", job.ID, title, attempt)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(attempt) * 250 * time.Millisecond):
+			}
+		}
+		if fetchErr != nil {
 			failed++
-			m.logger.Printf("job %d: failed %q: %v", job.ID, title, err)
+			m.logger.Printf("job %d: failed %q: %v", job.ID, title, fetchErr)
 		} else {
 			done++
 		}

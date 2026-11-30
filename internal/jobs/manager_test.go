@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,12 @@ func TestFetchLinksJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fetchCalls := 0
 	fetch := func(ctx context.Context, title string) (model.Article, error) {
+		fetchCalls++
+		if fetchCalls == 1 {
+			return model.Article{}, errors.New("database is locked (5)")
+		}
 		a := &model.Article{
 			EditionID: ed.ID, Title: title, Slug: store.Slugify(title),
 			HTML: `<div class="mw-parser-output"><p>Fetched.</p></div>`,
@@ -64,6 +70,9 @@ func TestFetchLinksJob(t *testing.T) {
 	}
 	if len(links) != 1 || links[0].TargetID == 0 {
 		t.Fatalf("link was not resolved: %#v", links)
+	}
+	if fetchCalls != 2 {
+		t.Fatalf("expected one SQLITE_BUSY retry, got %d fetch calls", fetchCalls)
 	}
 }
 

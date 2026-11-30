@@ -10,10 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 	"github.com/pbrdmn/emergency-wikipedia/internal/render"
@@ -28,8 +29,9 @@ var (
 )
 
 type Store struct {
-	db     *sql.DB
-	dbPath string
+	db      *sql.DB
+	dbPath  string
+	writeMu sync.Mutex
 }
 
 func Open(path string) (*Store, error) {
@@ -40,7 +42,7 @@ func Open(path string) (*Store, error) {
 	}
 	dsn := path
 	if path != ":memory:" {
-		dsn = "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		dsn = "file:" + path + "?_pragma=busy_timeout(30000)&_pragma=foreign_keys(1)"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -53,6 +55,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if path != ":memory:" {
+		_, _ = s.db.Exec(`PRAGMA journal_mode=WAL`)
+		_, _ = s.db.Exec(`PRAGMA synchronous=NORMAL`)
+	}
+	_, _ = s.db.Exec(`PRAGMA busy_timeout=30000`)
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -110,6 +117,37 @@ func (s *Store) DB() *sql.DB  { return s.db }
 
 func (s *Store) DBPath() string { return s.dbPath }
 
+// IsBusyError reports whether an error is a transient SQLite lock.
+func IsBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		code := se.Code()
+		return code == 5 || code == 6
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "database table is locked")
+}
+
+func (s *Store) retry(ctx context.Context, op func() error) error {
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		err = op()
+		if err == nil || !IsBusyError(err) {
+			return err
+		}
+		delay := time.Duration(100*(attempt+1)) * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return err
+}
+
 func (s *Store) Integrity(ctx context.Context) error {
 	var result string
 	if err := s.db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&result); err != nil {
@@ -157,11 +195,15 @@ func scanEdition(row interface{ Scan(...any) error }) (model.Edition, error) {
 }
 
 func (s *Store) SetEditionStatus(ctx context.Context, id int64, status string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `UPDATE editions SET status=?, snapshot_at=COALESCE(NULLIF(snapshot_at,''),?) WHERE id=?`, status, time.Now().UTC().Format(time.RFC3339), id)
 	return err
 }
 
 func (s *Store) RefreshEditionCounts(ctx context.Context, id int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `UPDATE editions SET article_count=(SELECT count(*) FROM articles WHERE edition_id=? AND active=1) WHERE id=?`, id, id)
 	return err
 }
@@ -192,6 +234,18 @@ func (s *Store) SlugForTitle(ctx context.Context, editionID int64, title string)
 // UpsertArticle stores an article and its outbound links. It preserves the row
 // id when the title already exists so bookmarks and history survive updates.
 func (s *Store) UpsertArticle(ctx context.Context, editionID int64, a *model.Article, links []model.Link) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var id int64
+	err := s.retry(ctx, func() error {
+		var err error
+		id, err = s.upsertArticle(ctx, editionID, a, links)
+		return err
+	})
+	return id, err
+}
+
+func (s *Store) upsertArticle(ctx context.Context, editionID int64, a *model.Article, links []model.Link) (int64, error) {
 	if a.Slug == "" {
 		a.Slug = Slugify(a.Title)
 	}
@@ -261,17 +315,24 @@ func boolInt(v bool) int {
 }
 
 func (s *Store) ResolveLinks(ctx context.Context, editionID int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE links SET target_id = (
-			SELECT a.id FROM articles a
-			WHERE a.edition_id=? AND a.title = links.target_title COLLATE NOCASE
-			LIMIT 1
-		)
-		WHERE source_id IN (SELECT id FROM articles WHERE edition_id=?)`, editionID, editionID)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var affected int64
+	err := s.retry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `
+			UPDATE links SET target_id = (
+				SELECT a.id FROM articles a
+				WHERE a.edition_id=? AND a.title = links.target_title COLLATE NOCASE
+				LIMIT 1
+			)
+			WHERE source_id IN (SELECT id FROM articles WHERE edition_id=?)`, editionID, editionID)
+		if err != nil {
+			return err
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	return affected, err
 }
 
 func nullableBytes(b []byte) any {
@@ -299,6 +360,8 @@ func (s *Store) ArticleTitles(ctx context.Context, editionID int64) ([]string, e
 }
 
 func (s *Store) SetArticleImageByTitle(ctx context.Context, editionID int64, title string, data []byte, mime, alt string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `UPDATE articles SET image=?, image_mime=?, image_alt=? WHERE edition_id=? AND title=? COLLATE NOCASE`, data, mime, alt, editionID, title)
 	return err
 }
@@ -523,6 +586,8 @@ func (s *Store) Random(ctx context.Context, editionID int64) (model.Article, err
 }
 
 func (s *Store) ToggleBookmark(ctx context.Context, articleID int64) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	var exists int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmarks WHERE article_id=?`, articleID).Scan(&exists)
 	if err != nil {
@@ -573,6 +638,8 @@ type HistoryEntry struct {
 }
 
 func (s *Store) RecordView(ctx context.Context, articleID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO history(article_id,last_viewed_at,view_count) VALUES(?,?,1)
 		ON CONFLICT(article_id) DO UPDATE SET last_viewed_at=excluded.last_viewed_at, view_count=history.view_count+1`, articleID, now)
@@ -628,6 +695,8 @@ func (s *Store) LoadRemoteSearch(ctx context.Context, term string) (string, stri
 }
 
 func (s *Store) CreateJob(ctx context.Context, editionID int64, kind string, sourceID int64, titles []string) (model.Job, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	payload, _ := json.Marshal(titles)
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := s.db.ExecContext(ctx, `INSERT INTO jobs(edition_id,kind,source_id,status,total,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
@@ -659,17 +728,23 @@ func scanJob(row interface{ Scan(...any) error }) (model.Job, error) {
 }
 
 func (s *Store) UpdateJob(ctx context.Context, id int64, status string, done, failed int, errMsg string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?,done=?,failed=?,error=?,updated_at=? WHERE id=?`,
 		status, done, failed, errMsg, time.Now().UTC().Format(time.RFC3339), id)
 	return err
 }
 
 func (s *Store) DeleteJob(ctx context.Context, id int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id=?`, id)
 	return err
 }
 
 func (s *Store) MarkStaleJobs(ctx context.Context, olderThan time.Time) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status='interrupted', error=CASE WHEN error='' THEN 'service restarted before the job completed' ELSE error END, updated_at=? WHERE status IN ('queued','running') AND updated_at < ?`, time.Now().UTC().Format(time.RFC3339), olderThan.UTC().Format(time.RFC3339))
 	if err != nil {
 		return 0, err
@@ -751,7 +826,10 @@ func (s *Store) Reindex(ctx context.Context, editionID int64, progress func(done
 			return i, err
 		}
 		text := render.SearchText(a.HTML)
-		if _, err := stmt.ExecContext(ctx, text, id); err != nil {
+		s.writeMu.Lock()
+		_, err = stmt.ExecContext(ctx, text, id)
+		s.writeMu.Unlock()
+		if err != nil {
 			return i, err
 		}
 		if progress != nil {
@@ -767,6 +845,8 @@ func (s *Store) Optimize(ctx context.Context) error {
 }
 
 func (s *Store) SetIngestState(ctx context.Context, editionID int64, title, status, errMsg string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO ingest_state(edition_id,title,status,error,updated_at) VALUES(?,?,?,?,?)
 		ON CONFLICT(edition_id,title) DO UPDATE SET status=excluded.status,error=excluded.error,updated_at=excluded.updated_at`,
 		editionID, title, status, errMsg, time.Now().UTC().Format(time.RFC3339))
