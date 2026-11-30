@@ -13,10 +13,12 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/render"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 )
 
@@ -120,7 +122,7 @@ func (m model) openArticle(slug string, prev screen) tea.Cmd {
 			return articleMsg{err: err}
 		}
 		_ = m.lib.RecordView(m.ctx, v.Article.ID)
-		md, err := m.lib.Markdown(m.ctx, v.Article.ID)
+		md, err := render.TerminalMarkdown(v.Article.HTML, max(30, m.w-8))
 		if err != nil {
 			md = v.Article.Text
 		}
@@ -278,7 +280,7 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return articleMsg{err: err}
 			}
 			_ = m.lib.RecordView(m.ctx, v.Article.ID)
-			md, _ := m.lib.Markdown(m.ctx, v.Article.ID)
+			md, _ := render.TerminalMarkdown(v.Article.HTML, max(30, m.w-8))
 			links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
 			return articleMsg{view: v, markdown: md, links: links}
 		}
@@ -371,7 +373,7 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return articleMsg{err: err}
 			}
 			_ = m.lib.RecordView(m.ctx, v.Article.ID)
-			md, _ := m.lib.Markdown(m.ctx, v.Article.ID)
+			md, _ := render.TerminalMarkdown(v.Article.HTML, max(30, m.w-8))
 			links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
 			return articleMsg{view: v, markdown: md, links: links}
 		}
@@ -470,20 +472,34 @@ func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) renderArticle() {
-	if m.markdown == "" {
+	if m.article.Article.HTML == "" {
 		return
 	}
 	width := max(30, m.w-8)
-	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(width))
+	md, err := render.TerminalMarkdown(m.article.Article.HTML, width)
+	if err != nil {
+		md = m.article.Article.Text
+	}
+	m.markdown = md
+	r, err := markdownRenderer(width)
 	if err != nil {
 		return
 	}
-	out, err := r.Render(m.markdown)
+	out, err := r.Render(md)
 	if err != nil {
 		return
 	}
 	header := "\n  " + m.article.Article.Title + "\n"
 	m.viewport.SetContent(header + out)
+}
+
+func markdownRenderer(width int) (*glamour.TermRenderer, error) {
+	cfg := styles.DarkStyleConfig
+	cfg.H1.Prefix = " "
+	cfg.H2.Prefix = ""
+	cfg.H3.Prefix = ""
+	cfg.H4.Prefix = ""
+	return glamour.NewTermRenderer(glamour.WithStyles(cfg), glamour.WithWordWrap(width))
 }
 
 func (m model) View() string {
