@@ -25,11 +25,10 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/progress"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 	"github.com/pbrdmn/emergency-wikipedia/internal/tui"
+	"github.com/pbrdmn/emergency-wikipedia/internal/version"
 	"github.com/pbrdmn/emergency-wikipedia/internal/web"
 	"github.com/pbrdmn/emergency-wikipedia/internal/zim"
 )
-
-var Version = "0.1.0"
 
 type app struct {
 	cfg config.Config
@@ -66,7 +65,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
   wiki fetch "black hole"
   wiki serve
   wiki tui`,
-		Version:       Version,
+		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,

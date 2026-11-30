@@ -19,6 +19,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+	"github.com/pbrdmn/emergency-wikipedia/internal/version"
 )
 
 //go:embed templates/*.html
@@ -48,6 +49,7 @@ type pageData struct {
 	Bookmarked bool
 	Print      bool
 	PageClass  string
+	Version    string
 }
 
 type Server struct {
@@ -118,7 +120,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) baseData(ctx context.Context) pageData {
-	var d pageData
+	d := pageData{Version: version.Version}
 	ed, err := s.lib.Edition(ctx)
 	if err == nil {
 		d.Edition = ed

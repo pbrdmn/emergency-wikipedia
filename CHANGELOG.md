@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-11-30
+
+### Added
+
+- Phased progress reporting for downloads: pageview ranking, title resolution,
+  article fetching, link indexing and search optimization.
+- Rate and ETA display, cached-article counts, and resumable-download reporting.
+- `--progress auto|plain|none` for `wiki download`.
+- `wiki fetch` help and examples for online search/cache behavior.
+- `make install`, version verification, and SemVer bump targets.
+- Version display in the web footer and About page.
+
+### Changed
+
+- Root help now includes common workflows and points to `wiki download --help`.
+- Download help now documents phases, expected time/storage, resumability and
+  all supported flags.
+- Article title resolution only processes the candidate subset needed for the
+  requested `--top`, avoiding unnecessary API calls.
+- The unused `--verbose` flag was removed.
+
+### Fixed
+
+- Resuming a completed or interrupted download now skips cached articles.
+- Version injection now has a single source of truth in the `VERSION` file.
+
+## [0.1.0] - 2026-11-30
+
+### Added
+
+- Initial offline Wikipedia reader.
+- Wikimedia pageview ranking and article ingestion.
+- SQLite FTS5 search and internal link graph.
+- Terminal UI and HTMX web UI.
+- Bookmarks, history, copy, export and print views.
+- Kiwix ZIM download and import support.

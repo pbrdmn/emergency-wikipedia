@@ -49,7 +49,7 @@ Requirements: Go 1.26+.
 git clone https://github.com/pbrdmn/emergency-wikipedia.git
 cd emergency-wikipedia
 make build
-sudo install -m 0755 wiki /usr/local/bin/wiki
+make install      # installs to ~/.local/bin/wiki
 ```
 
 Or:
@@ -204,7 +204,12 @@ Key packages:
 make test
 make vet
 make build
+make verify-version
 ```
+
+Versioning is documented in [CONTRIBUTING.md](CONTRIBUTING.md). The `VERSION`
+file is the single source of truth and is injected into the binary at build
+time.
 
 The tests use httptest and temporary SQLite databases; they do not require
 network access. The ZIM importer was validated against a current Kiwix Wikipedia
