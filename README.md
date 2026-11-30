@@ -37,6 +37,7 @@ wiki serve         # web UI at http://127.0.0.1:8080
   `wiki enrich` for libraries built before image support.
 - **On-demand fetch**: while online, `wiki fetch "term"` searches Wikipedia,
   caches the result list, and adds the selected article to the local library.
+  Missing articles in the web UI also have a **Fetch and open** button.
 - **Kiwix import**: read the same kind of ZIM archives used by Kiwix, with a small
   built-in Go ZIM reader.
 - **Resumable downloads and updates**: page and ZIM downloads can be interrupted
@@ -92,6 +93,13 @@ Useful flags:
 The build is resumable: if interrupted, run the same command again. Existing articles are skipped unless `--refresh` is used.
 
 The command reports four phases: pageview ranking, title resolution, article fetching, and link/search indexing. Use `--progress plain` for line-based logs or `--progress none` for no progress output. Run `wiki download --help` for full flag descriptions and examples.
+
+### Fetch from the web UI
+
+Opening a link to an article that is not in the library shows a missing page with
+a **Fetch and open** button. While online, it downloads and caches the article,
+then redirects to the local reader. It is protected by a same-origin check and
+deduplicates concurrent requests for the same title.
 
 ### Link picker
 

@@ -670,7 +670,11 @@ func newServeCmd() *cobra.Command {
 				}()
 			}
 			fmt.Fprintf(os.Stderr, "Emergency Wikipedia is available at http://%s/\n", addr)
-			return web.Run(ctx, a.lib, addr)
+			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+			fetcher := func(ctx context.Context, title string) (model.Article, error) {
+				return ing.FetchTitle(ctx, title, 0)
+			}
+			return web.Run(ctx, a.lib, fetcher, addr)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")

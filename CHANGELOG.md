@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- A **Fetch and open** button on the web missing-article page.
+- The web server now receives the same on-demand fetcher used by the CLI/TUI.
+- Fetch requests are deduplicated with single-flight protection.
+- Same-origin validation for web fetch requests.
+- HTMX redirects and inline fetch error messages.
+
+### Changed
+
+- The web server's constructor and runner now accept a fetch callback.
+- `wiki serve` wires online fetching automatically.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

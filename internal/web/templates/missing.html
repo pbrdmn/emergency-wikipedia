@@ -4,9 +4,24 @@
   <h1>{{.Title}}</h1>
   <p>This article is not part of the current offline library. It may still be linked from other articles.</p>
   <div class="button-row">
+    {{if .FetcherAvailable}}
+    <form action="/fetch" method="post" hx-post="/fetch" hx-target="#fetch-status" hx-swap="innerHTML" hx-disabled-elt="button">
+      <input type="hidden" name="title" value="{{.Title}}">
+      <button class="action-btn primary" type="submit">Fetch and open</button>
+    </form>
+    {{end}}
     <a class="action-btn" href="{{wikiURL .Title}}" target="_blank" rel="noopener">Open on Wikipedia</a>
     <a class="action-btn" href="/search?q={{urlquery .Title}}">Search locally</a>
   </div>
-  <p class="muted">To add it while online, run <code>wiki fetch "{{.Title}}"</code>.</p>
+  <div id="fetch-status">{{template "fetch_status" .}}</div>
+  {{if .FetcherAvailable}}
+  <p class="muted">Fetching requires a network connection. The article is cached for offline use afterward.</p>
+  {{else}}
+  <p class="muted">Online fetching is disabled. To add it from a shell, run <code>wiki fetch "{{.Title}}"</code>.</p>
+  {{end}}
 </section>
+{{end}}
+
+{{define "fetch_status"}}
+{{if .FetchError}}<p class="fetch-error">{{.FetchError}}</p>{{end}}
 {{end}}

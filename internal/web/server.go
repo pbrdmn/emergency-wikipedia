@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
@@ -45,21 +47,27 @@ type pageData struct {
 		ID    string
 		Text  string
 	}
-	Backlinks  []model.Backlink
-	Bookmarked bool
-	Print      bool
-	HasImage   bool
-	PageClass  string
-	Version    string
+	Backlinks        []model.Backlink
+	Bookmarked       bool
+	Print            bool
+	HasImage         bool
+	PageClass        string
+	Version          string
+	FetcherAvailable bool
+	FetchError       string
 }
+
+type Fetcher func(context.Context, string) (model.Article, error)
 
 type Server struct {
-	lib      *library.Library
-	pages    map[string]*template.Template
-	partials *template.Template
+	lib        *library.Library
+	fetcher    Fetcher
+	fetchGroup singleflight.Group
+	pages      map[string]*template.Template
+	partials   *template.Template
 }
 
-func New(lib *library.Library) (*Server, error) {
+func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
 	funcs := template.FuncMap{
 		"safeHTML": func(s string) template.HTML { return template.HTML(s) },
 		"markSnippet": func(s string) template.HTML {
@@ -74,7 +82,7 @@ func New(lib *library.Library) (*Server, error) {
 		},
 		"lower": strings.ToLower,
 	}
-	s := &Server{lib: lib, pages: make(map[string]*template.Template)}
+	s := &Server{lib: lib, fetcher: fetcher, pages: make(map[string]*template.Template)}
 	for _, name := range pageNames {
 		t, err := template.New("base").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
 		if err != nil {
@@ -82,7 +90,7 @@ func New(lib *library.Library) (*Server, error) {
 		}
 		s.pages[name] = t
 	}
-	p, err := template.New("partials").Funcs(funcs).ParseFS(templateFS, "templates/partials.html", "templates/search.html")
+	p, err := template.New("partials").Funcs(funcs).ParseFS(templateFS, "templates/partials.html", "templates/search.html", "templates/missing.html")
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /wiki/{slug}", s.article)
 	mux.HandleFunc("GET /print/{slug}", s.print)
 	mux.HandleFunc("GET /missing", s.missing)
+	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("GET /bookmarks", s.bookmarks)
 	mux.HandleFunc("POST /bookmarks/{id}", s.toggleBookmark)
 	mux.HandleFunc("GET /history", s.history)
@@ -122,7 +131,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) baseData(ctx context.Context) pageData {
-	d := pageData{Version: version.Version}
+	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil}
 	ed, err := s.lib.Edition(ctx)
 	if err == nil {
 		d.Edition = ed
@@ -220,6 +229,79 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 		}{h.Level, h.ID, h.Text})
 	}
 	s.render(w, "article", d)
+}
+
+func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "cross-origin fetch rejected", http.StatusForbidden)
+		return
+	}
+	if s.fetcher == nil {
+		http.Error(w, "online fetching is not available", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" || len([]rune(title)) > 300 {
+		http.Error(w, "invalid article title", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	if a, err := s.lib.Store.GetArticleByTitle(ctx, title); err == nil {
+		redirectArticle(w, r, a.Slug)
+		return
+	}
+	result, err, _ := s.fetchGroup.Do(strings.ToLower(title), func() (any, error) {
+		return s.fetcher(ctx, title)
+	})
+	if err != nil {
+		d := s.baseData(ctx)
+		d.Title = title
+		d.FetchError = fmt.Sprintf("Could not fetch %q: %v", title, err)
+		if r.Header.Get("HX-Request") == "true" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = s.partials.ExecuteTemplate(w, "fetch_status", d)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		s.render(w, "missing", d)
+		return
+	}
+	a, ok := result.(model.Article)
+	if !ok || a.Slug == "" {
+		http.Error(w, "fetch returned no article", http.StatusBadGateway)
+		return
+	}
+	redirectArticle(w, r, a.Slug)
+}
+
+func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
+	target := "/wiki/" + url.PathEscape(slug)
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", target)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func sameOrigin(r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		return false
+	}
+	return true
 }
 
 func (s *Server) missing(w http.ResponseWriter, r *http.Request) {
@@ -356,8 +438,8 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run starts the HTTP server and blocks until the context is cancelled.
-func Run(ctx context.Context, lib *library.Library, addr string) error {
-	s, err := New(lib)
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, addr string) error {
+	s, err := New(lib, fetcher)
 	if err != nil {
 		return err
 	}

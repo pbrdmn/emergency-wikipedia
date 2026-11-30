@@ -176,7 +176,12 @@ pre code { background: none; padding: 0; }
 .stats-grid div { background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; padding: .8rem; }
 .stats-grid dt { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; }
 .stats-grid dd { margin: .2rem 0 0; font: 700 1.35rem var(--serif); }
-.button-row { display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; margin: 1.2rem 0; }
+.button-row { display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; margin: 1.2rem 0; align-items: center; }
+.button-row form { margin: 0; }
+.action-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.action-btn.primary:hover { background: color-mix(in srgb, var(--accent) 82%, #000); color: #fff; }
+.fetch-error { color: #a32626; background: color-mix(in srgb, #a32626 10%, var(--surface)); border: 1px solid color-mix(in srgb, #a32626 35%, var(--border)); border-radius: .4rem; padding: .55rem .8rem; max-width: 620px; margin: .5rem auto; }
+button.htmx-request { opacity: .6; cursor: wait; }
 .footer { display: flex; justify-content: space-between; gap: 1rem; max-width: 1180px; margin: 0 auto; padding: 1.5rem max(1rem, 3vw) 2.5rem; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
 .toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%) translateY(2rem); background: var(--fg); color: var(--bg); padding: .55rem .9rem; border-radius: .4rem; font-size: .85rem; opacity: 0; transition: .2s ease; pointer-events: none; z-index: 30; }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }

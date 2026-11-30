@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 )
 
-func testServer(t *testing.T) (*httptest.Server, *store.Store) {
+func testServer(t *testing.T, fetcher Fetcher) (*httptest.Server, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "web.db"))
 	if err != nil {
@@ -40,7 +41,7 @@ func testServer(t *testing.T) (*httptest.Server, *store.Store) {
 	}
 	_ = st.RefreshEditionCounts(ctx, ed.ID)
 	_ = st.SetEditionStatus(ctx, ed.ID, "ready")
-	srv, err := New(library.New(st, "en"))
+	srv, err := New(library.New(st, "en"), fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func get(t *testing.T, u string) (int, string) {
 }
 
 func TestPages(t *testing.T) {
-	ts, _ := testServer(t)
+	ts, _ := testServer(t, nil)
 	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1"} {
 		code, body := get(t, ts.URL+path)
 		if code != 200 {
@@ -81,7 +82,7 @@ func TestPages(t *testing.T) {
 }
 
 func TestSearchUsesHTMXPartial(t *testing.T) {
-	ts, _ := testServer(t)
+	ts, _ := testServer(t, nil)
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/search?q=offline", nil)
 	req.Header.Set("HX-Request", "true")
 	resp, err := http.DefaultClient.Do(req)
@@ -99,7 +100,7 @@ func TestSearchUsesHTMXPartial(t *testing.T) {
 }
 
 func TestMissingRedirects(t *testing.T) {
-	ts, _ := testServer(t)
+	ts, _ := testServer(t, nil)
 	u := ts.URL + "/missing?title=" + url.QueryEscape("Test Article")
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Get(u)
@@ -116,7 +117,7 @@ func TestMissingRedirects(t *testing.T) {
 }
 
 func TestBookmarkToggle(t *testing.T) {
-	ts, st := testServer(t)
+	ts, st := testServer(t, nil)
 	var id int64
 	if err := st.DB().QueryRow(`SELECT id FROM articles LIMIT 1`).Scan(&id); err != nil {
 		t.Fatal(err)
@@ -134,6 +135,107 @@ func TestBookmarkToggle(t *testing.T) {
 	_ = st.DB().QueryRow(`SELECT count(*) FROM bookmarks`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("bookmarks = %d", n)
+	}
+}
+
+func TestFetchMissingArticle(t *testing.T) {
+	var st *store.Store
+	fetcher := func(ctx context.Context, title string) (model.Article, error) {
+		ed, err := st.LatestEdition(ctx)
+		if err != nil {
+			return model.Article{}, err
+		}
+		a := &model.Article{
+			EditionID: ed.ID, Title: title, Slug: store.Slugify(title),
+			HTML: `<div class="mw-parser-output"><p>Fetched article body.</p></div>`,
+			Text: "Fetched article body.", Summary: "Fetched article body.", WordCount: 3,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+		}
+		id, err := st.UpsertArticle(ctx, ed.ID, a, nil)
+		if err != nil {
+			return model.Article{}, err
+		}
+		a.ID = id
+		return *a, nil
+	}
+	ts, st2 := testServer(t, fetcher)
+	st = st2
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm(ts.URL+"/fetch", url.Values{"title": {"Sydney"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d: %s", resp.StatusCode, b)
+	}
+	if resp.Header.Get("Location") != "/wiki/sydney" {
+		t.Fatalf("location = %q", resp.Header.Get("Location"))
+	}
+	code, body := get(t, ts.URL+"/wiki/sydney")
+	if code != 200 || !strings.Contains(body, "Fetched article body") {
+		t.Fatalf("fetched article page: %d %s", code, body)
+	}
+}
+
+func TestFetchMissingArticleHTMX(t *testing.T) {
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{Slug: "fetched", Title: "Fetched"}, nil
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Fetched"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("HX-Redirect") != "/wiki/fetched" {
+		t.Fatalf("status=%d redirect=%q", resp.StatusCode, resp.Header.Get("HX-Redirect"))
+	}
+}
+
+func TestFetchError(t *testing.T) {
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{}, fmt.Errorf("network unavailable")
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Sydney"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(b), "Could not fetch") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, b)
+	}
+}
+
+func TestFetchValidation(t *testing.T) {
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{Slug: "x"}, nil
+	})
+	resp, err := http.PostForm(ts.URL+"/fetch", url.Values{"title": {""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty title status = %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/fetch", strings.NewReader("title=Sydney"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin status = %d", resp.StatusCode)
 	}
 }
 
