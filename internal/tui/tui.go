@@ -39,9 +39,10 @@ type model struct {
 	lib *library.Library
 	ctx context.Context
 
-	w, h   int
-	screen screen
-	prev   screen
+	w, h        int
+	screen      screen
+	prev        screen
+	articleRoot screen
 
 	input    textinput.Model
 	viewport viewport.Model
@@ -219,6 +220,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c", "ctrl+q":
 			return m, tea.Quit
 		}
+		if msg.String() == "s" && !m.input.Focused() {
+			m.articleStack = nil
+			m.input.Blur()
+			if len(m.results) > 0 {
+				m.screen = screenResults
+			} else {
+				m.screen = screenHome
+				m.input.Focus()
+			}
+			return m, nil
+		}
 		switch m.screen {
 		case screenHome, screenResults:
 			return m.updateSearchScreen(msg)
@@ -248,6 +260,7 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.loadBookmarks()
 	case "ctrl+r":
 		m.articleStack = nil
+		m.articleRoot = m.screen
 		m.prev = m.screen
 		m.loading = true
 		return m, func() tea.Msg {
@@ -345,7 +358,11 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.restoreArticle() {
 			return m, nil
 		}
-		m.screen = m.prev
+		root := m.articleRoot
+		if root == screenArticle {
+			root = screenResults
+		}
+		m.screen = root
 		if m.screen == screenHome {
 			m.input.Focus()
 		} else {
@@ -502,6 +519,7 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			slug = m.history[m.selected].Slug
 		}
 		m.articleStack = nil
+		m.articleRoot = m.screen
 		m.prev = m.screen
 		m.loading = true
 		return m, m.openArticle(slug, m.screen)
@@ -556,6 +574,7 @@ func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.articleStack = nil
+	m.articleRoot = prev
 	m.prev = prev
 	m.loading = true
 	return m, m.openArticle(m.results[m.selected].Slug, prev)
@@ -832,6 +851,7 @@ func dimLine(s string) string {
 func (m model) viewHelp() string {
 	return `  Keyboard shortcuts
 
+  s            go to the search screen
   /            focus search
   enter        search, or open selected item
   h / esc      back (esc twice quits from home)
@@ -861,9 +881,9 @@ func (m model) viewHelp() string {
 func (m model) hints() string {
 	switch m.screen {
 	case screenHome, screenResults:
-		return "/ search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
+		return "s search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
-		return "j/k scroll · l/L links · i image · h back · b bookmark · c copy · e export · ? help · ctrl+q quit"
+		return "s search · j/k scroll · l/L links · i image · h back · ? help · ctrl+q quit"
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:

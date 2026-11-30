@@ -66,7 +66,7 @@ func TestEscapeTwiceQuitsHome(t *testing.T) {
 }
 
 func TestArticleQGoesBack(t *testing.T) {
-	m := model{screen: screenArticle, prev: screenResults, input: textinput.New()}
+	m := model{screen: screenArticle, prev: screenResults, articleRoot: screenResults, input: textinput.New()}
 	mm, _ := m.Update(keyRunes("q"))
 	if got := mm.(model).screen; got != screenResults {
 		t.Fatalf("article q went to screen %d, want results", got)
@@ -81,5 +81,45 @@ func TestOpeningResultSetsPreviousScreen(t *testing.T) {
 	mm, _ := m.openSelectedArticle(screenResults)
 	if got := mm.(model).prev; got != screenResults {
 		t.Fatalf("prev = %d, want screenResults", got)
+	}
+}
+
+func TestArticleRootSurvivesLinkAndHelpOverlays(t *testing.T) {
+	m := model{screen: screenArticle, articleRoot: screenResults, prev: screenArticle, input: textinput.New()}
+	mm, _ := m.Update(keyRunes("q"))
+	if got := mm.(model).screen; got != screenResults {
+		t.Fatalf("article q after link/help went to screen %d, want results", got)
+	}
+}
+
+func TestSReturnsToSearchResults(t *testing.T) {
+	m := model{
+		screen:  screenArticle,
+		results: []appmodel.SearchResult{{Title: "Test", Slug: "test"}},
+		input:   textinput.New(),
+	}
+	mm, _ := m.Update(keyRunes("s"))
+	if got := mm.(model).screen; got != screenResults {
+		t.Fatalf("s went to screen %d, want results", got)
+	}
+}
+
+func TestSWithoutResultsFocusesHomeSearch(t *testing.T) {
+	m := model{screen: screenArticle, input: textinput.New()}
+	mm, _ := m.Update(keyRunes("s"))
+	got := mm.(model)
+	if got.screen != screenHome || !got.input.Focused() {
+		t.Fatalf("s without results: screen=%d focused=%v", got.screen, got.input.Focused())
+	}
+}
+
+func TestSDoesNotHijackSearchInput(t *testing.T) {
+	ti := textinput.New()
+	ti.Focus()
+	m := model{screen: screenHome, input: ti}
+	mm, _ := m.Update(keyRunes("s"))
+	got := mm.(model)
+	if got.screen != screenHome || got.input.Value() != "s" {
+		t.Fatalf("s in search input: screen=%d value=%q", got.screen, got.input.Value())
 	}
 }
