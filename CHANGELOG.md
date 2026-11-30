@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-11-30
+
+### Fixed
+
+- `Ctrl+Q` now quits from every screen and works while the search field is
+  focused.
+- `Esc` twice quits from the home screen.
+- `q` quits from home when the search field is unfocused.
+- Search results `q` returns home with the search field unfocused.
+- Article/list/link `q`, `h` and `Esc` consistently go back.
+- Footer and help now show the quit/back bindings.
+
 ## [0.3.2] - 2026-11-30
 
 ### Fixed
