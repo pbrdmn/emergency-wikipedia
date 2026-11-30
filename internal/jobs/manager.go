@@ -1,0 +1,121 @@
+// Package jobs runs background ingestion jobs and records their progress in
+// SQLite so web and terminal clients can poll them.
+package jobs
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+)
+
+var ErrNoMissingLinks = errors.New("no missing links")
+
+type FetchFunc func(context.Context, string) (model.Article, error)
+
+type Manager struct {
+	store  *store.Store
+	fetch  FetchFunc
+	logger *log.Logger
+
+	mu sync.Mutex
+}
+
+func New(st *store.Store, fetch FetchFunc, logger *log.Logger) *Manager {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &Manager{store: st, fetch: fetch, logger: logger}
+}
+
+func (m *Manager) GetJob(ctx context.Context, id int64) (model.Job, error) {
+	return m.store.GetJob(ctx, id)
+}
+
+// StartFetchLinks creates a background job for missing outbound links from an
+// article. limit <= 0 means all missing links.
+func (m *Manager) StartFetchLinks(ctx context.Context, articleID int64, limit int) (model.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if existing, err := m.store.RunningJobFor(ctx, articleID, "fetch_links"); err == nil {
+		return existing, nil
+	}
+	article, err := m.store.GetArticleByID(ctx, articleID)
+	if err != nil {
+		return model.Job{}, err
+	}
+	links, err := m.store.OutgoingLinks(ctx, articleID)
+	if err != nil {
+		return model.Job{}, err
+	}
+	seen := make(map[string]bool)
+	var titles []string
+	for _, l := range links {
+		if l.TargetID > 0 || strings.TrimSpace(l.TargetTitle) == "" {
+			continue
+		}
+		key := strings.ToLower(l.TargetTitle)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		titles = append(titles, l.TargetTitle)
+	}
+	if limit > 0 && len(titles) > limit {
+		titles = titles[:limit]
+	}
+	if len(titles) == 0 {
+		return model.Job{}, ErrNoMissingLinks
+	}
+	job, err := m.store.CreateJob(ctx, article.EditionID, "fetch_links", articleID, titles)
+	if err != nil {
+		return model.Job{}, err
+	}
+	m.logger.Printf("job %d: fetch_links start article=%q total=%d", job.ID, article.Title, job.Total)
+	go m.run(job, article.Title)
+	return job, nil
+}
+
+func (m *Manager) run(job model.Job, articleTitle string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	titles := m.store.JobTitles(job)
+	_ = m.store.UpdateJob(ctx, job.ID, "running", 0, 0, "")
+	done, failed := 0, 0
+	for _, title := range titles {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, err := m.store.GetArticleByTitle(ctx, title); err == nil {
+			done++
+			_ = m.store.UpdateJob(ctx, job.ID, "running", done, failed, "")
+			continue
+		}
+		if _, err := m.fetch(ctx, title); err != nil {
+			failed++
+			m.logger.Printf("job %d: failed %q: %v", job.ID, title, err)
+		} else {
+			done++
+		}
+		_ = m.store.UpdateJob(ctx, job.ID, "running", done, failed, "")
+	}
+	_, linkErr := m.store.ResolveLinks(ctx, job.EditionID)
+	_ = m.store.RefreshEditionCounts(ctx, job.EditionID)
+	status := "done"
+	errMsg := ""
+	if ctx.Err() != nil {
+		status = "failed"
+		errMsg = ctx.Err().Error()
+	} else if linkErr != nil {
+		status = "failed"
+		errMsg = linkErr.Error()
+	}
+	_ = m.store.UpdateJob(context.Background(), job.ID, status, done, failed, errMsg)
+	m.logger.Printf("job %d: %s article=%q done=%d failed=%d", job.ID, status, articleTitle, done, failed)
+}

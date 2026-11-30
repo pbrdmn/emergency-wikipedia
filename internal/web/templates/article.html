@@ -18,6 +18,12 @@
     {{if not .Print}}
     <div class="article-actions">
       {{template "bookmark_button" .}}
+      {{if and .JobsAvailable .MissingLinks}}
+      <form class="inline-form" action="/fetch-links" method="post">
+        <input type="hidden" name="article_id" value="{{.Article.ID}}">
+        <button class="action-btn" type="submit">Fetch missing links ({{.MissingLinks}})</button>
+      </form>
+      {{end}}
       <button class="action-btn" type="button" data-copy-slug="{{.Article.Slug}}" data-copy-format="md">Copy Markdown</button>
       <button class="action-btn" type="button" data-copy-slug="{{.Article.Slug}}" data-copy-format="txt">Copy text</button>
       <a class="action-btn" href="/export/{{.Article.Slug}}/html">Export HTML</a>

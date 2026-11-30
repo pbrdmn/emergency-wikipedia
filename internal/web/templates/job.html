@@ -1,0 +1,33 @@
+{{define "content"}}
+<section class="prose-page">
+  <p class="eyebrow">Background job</p>
+  <h1>Fetching linked articles</h1>
+  {{if .JobArticleSlug}}
+  <p>From <a href="/wiki/{{.JobArticleSlug}}">{{.JobArticleTitle}}</a></p>
+  {{end}}
+  {{template "job_status" .}}
+</section>
+{{end}}
+
+{{define "job_status"}}
+<div id="job-status"{{if .JobRunning}} hx-get="/jobs/{{.Job.ID}}/status" hx-trigger="every 1s" hx-swap="outerHTML"{{end}}>
+  <p>
+    Status: <strong>{{.Job.Status}}</strong>
+    {{if .Job.Total}} · {{.Job.Done}} / {{.Job.Total}} processed · {{.Job.Failed}} failed{{end}}
+  </p>
+  {{if .Job.Total}}
+  <div class="job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="{{.Job.Total}}" aria-valuenow="{{.Job.Done}}">
+    <span style="width: {{.JobPercent}}%"></span>
+  </div>
+  {{end}}
+  {{if .Job.Error}}<p class="fetch-error">{{.Job.Error}}</p>{{end}}
+  {{if not .JobRunning}}
+    {{if eq .Job.Status "done"}}
+    <p>Finished. Links and backlinks have been refreshed.</p>
+    {{else}}
+    <p>The job stopped with status {{.Job.Status}}.</p>
+    {{end}}
+    {{if .JobArticleSlug}}<p><a class="action-btn" href="/wiki/{{.JobArticleSlug}}">Open article</a></p>{{end}}
+  {{end}}
+</div>
+{{end}}

@@ -106,3 +106,19 @@ CREATE TRIGGER IF NOT EXISTS articles_au AFTER UPDATE OF title, text, summary ON
     INSERT INTO articles_fts(rowid, title, text, summary)
     VALUES (new.id, new.title, new.text, new.summary);
 END;
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id            INTEGER PRIMARY KEY,
+    edition_id    INTEGER NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL,
+    source_id     INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL DEFAULT 'queued',
+    total         INTEGER NOT NULL DEFAULT 0,
+    done          INTEGER NOT NULL DEFAULT 0,
+    failed        INTEGER NOT NULL DEFAULT 0,
+    error         TEXT NOT NULL DEFAULT '',
+    payload       TEXT NOT NULL DEFAULT '[]',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_source_idx ON jobs(source_id, kind, status);

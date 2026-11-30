@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
 )
 
@@ -171,5 +173,34 @@ func TestSpacePagesArticleDown(t *testing.T) {
 	mm, _ = m.updateArticleScreen(keyRunes("B"))
 	if got := mm.(model).viewport.YOffset; got >= 20 {
 		t.Fatalf("B did not page the article up: offset=%d", got)
+	}
+}
+
+type fakeJobManager struct {
+	started bool
+	job     appmodel.Job
+}
+
+func (f *fakeJobManager) StartFetchLinks(context.Context, int64, int) (appmodel.Job, error) {
+	f.started = true
+	return f.job, nil
+}
+func (f *fakeJobManager) GetJob(context.Context, int64) (appmodel.Job, error) { return f.job, nil }
+
+func TestLinkPickerStartsBackgroundFetch(t *testing.T) {
+	fm := &fakeJobManager{job: appmodel.Job{ID: 9, Status: "running", Total: 12}}
+	m := model{
+		screen:  screenLinks,
+		jobs:    fm,
+		article: library.ArticleView{Article: appmodel.Article{ID: 7}},
+		links:   []appmodel.Link{{TargetTitle: "Missing"}},
+	}
+	mm, cmd := m.updateLinksScreen(keyRunes("a"))
+	got := mm.(model)
+	if !fm.started || !got.jobActive || got.jobID != 9 {
+		t.Fatalf("job did not start: started=%v active=%v id=%d", fm.started, got.jobActive, got.jobID)
+	}
+	if cmd == nil {
+		t.Fatal("expected a polling command")
 	}
 }

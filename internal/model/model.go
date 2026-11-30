@@ -81,3 +81,19 @@ type SearchCandidate struct {
 	PageID  int64  `json:"pageid"`
 	Snippet string `json:"snippet"`
 }
+
+// Job describes a background ingestion job.
+type Job struct {
+	ID        int64
+	EditionID int64
+	Kind      string
+	SourceID  int64
+	Status    string
+	Total     int
+	Done      int
+	Failed    int
+	Error     string
+	Payload   string
+	CreatedAt string
+	UpdatedAt string
+}

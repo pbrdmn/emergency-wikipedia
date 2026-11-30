@@ -19,7 +19,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 )
 
-func testServer(t *testing.T, fetcher Fetcher) (*httptest.Server, *store.Store) {
+func testServer(t *testing.T, fetcher Fetcher, managers ...JobManager) (*httptest.Server, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "web.db"))
 	if err != nil {
@@ -38,12 +38,16 @@ func testServer(t *testing.T, fetcher Fetcher) (*httptest.Server, *store.Store) 
 		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 		Image: []byte("fake-image-bytes"), ImageMIME: "image/png", ImageAlt: "Test image",
 	}
-	if _, err := st.UpsertArticle(ctx, ed.ID, a, nil); err != nil {
+	if _, err := st.UpsertArticle(ctx, ed.ID, a, []model.Link{{TargetTitle: "Missing Target", Anchor: "missing"}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.RefreshEditionCounts(ctx, ed.ID)
 	_ = st.SetEditionStatus(ctx, ed.ID, "ready")
-	srv, err := New(library.New(st, "en"), fetcher)
+	var mgr JobManager
+	if len(managers) > 0 {
+		mgr = managers[0]
+	}
+	srv, err := New(library.New(st, "en"), fetcher, mgr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,5 +285,38 @@ func TestFetchLogging(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, `fetch: start  "Logged"`) || !strings.Contains(out, `fetch: ok`) {
 		t.Fatalf("fetch did not log start/success:\n%s", out)
+	}
+}
+
+type fakeJobs struct{ job model.Job }
+
+func (f *fakeJobs) StartFetchLinks(context.Context, int64, int) (model.Job, error) {
+	return f.job, nil
+}
+func (f *fakeJobs) GetJob(context.Context, int64) (model.Job, error) { return f.job, nil }
+
+func TestFetchLinksButtonAndJobPages(t *testing.T) {
+	jm := &fakeJobs{job: model.Job{ID: 42, Kind: "fetch_links", SourceID: 1, Status: "running", Total: 10, Done: 3}}
+	ts, _ := testServer(t, nil, jm)
+	_, body := get(t, ts.URL+"/wiki/test-article")
+	if !strings.Contains(body, "Fetch missing links") || !strings.Contains(body, "/fetch-links") {
+		t.Fatalf("article page missing fetch-links action:\n%s", body)
+	}
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm(ts.URL+"/fetch-links", url.Values{"article_id": {"1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/jobs/42" {
+		t.Fatalf("status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	code, jobBody := get(t, ts.URL+"/jobs/42")
+	if code != 200 || !strings.Contains(jobBody, "Fetching linked articles") || !strings.Contains(jobBody, "3 / 10") {
+		t.Fatalf("job page: %d %s", code, jobBody)
+	}
+	code, statusBody := get(t, ts.URL+"/jobs/42/status")
+	if code != 200 || !strings.Contains(statusBody, "job-status") || !strings.Contains(statusBody, "30%") {
+		t.Fatalf("job status: %d %s", code, statusBody)
 	}
 }

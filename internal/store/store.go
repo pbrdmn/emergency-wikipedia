@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +83,7 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	_, _ = s.db.Exec(`PRAGMA user_version = 3`)
+	_, _ = s.db.Exec(`PRAGMA user_version = 4`)
 	return nil
 }
 
@@ -624,6 +625,69 @@ func (s *Store) LoadRemoteSearch(ctx context.Context, term string) (string, stri
 	var js, at string
 	err := s.db.QueryRowContext(ctx, `SELECT results_json,fetched_at FROM remote_searches WHERE term=?`, strings.ToLower(strings.TrimSpace(term))).Scan(&js, &at)
 	return js, at, err
+}
+
+func (s *Store) CreateJob(ctx context.Context, editionID int64, kind string, sourceID int64, titles []string) (model.Job, error) {
+	payload, _ := json.Marshal(titles)
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO jobs(edition_id,kind,source_id,status,total,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		editionID, kind, sourceID, "queued", len(titles), string(payload), now, now)
+	if err != nil {
+		return model.Job{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return model.Job{}, err
+	}
+	return s.GetJob(ctx, id)
+}
+
+func (s *Store) GetJob(ctx context.Context, id int64) (model.Job, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,kind,source_id,status,total,done,failed,error,payload,created_at,updated_at FROM jobs WHERE id=?`, id)
+	return scanJob(row)
+}
+
+func (s *Store) RunningJobFor(ctx context.Context, sourceID int64, kind string) (model.Job, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,kind,source_id,status,total,done,failed,error,payload,created_at,updated_at FROM jobs WHERE source_id=? AND kind=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1`, sourceID, kind)
+	return scanJob(row)
+}
+
+func scanJob(row interface{ Scan(...any) error }) (model.Job, error) {
+	var j model.Job
+	err := row.Scan(&j.ID, &j.EditionID, &j.Kind, &j.SourceID, &j.Status, &j.Total, &j.Done, &j.Failed, &j.Error, &j.Payload, &j.CreatedAt, &j.UpdatedAt)
+	return j, err
+}
+
+func (s *Store) UpdateJob(ctx context.Context, id int64, status string, done, failed int, errMsg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?,done=?,failed=?,error=?,updated_at=? WHERE id=?`,
+		status, done, failed, errMsg, time.Now().UTC().Format(time.RFC3339), id)
+	return err
+}
+
+func (s *Store) JobTitles(j model.Job) []string {
+	var titles []string
+	_ = json.Unmarshal([]byte(j.Payload), &titles)
+	return titles
+}
+
+func (s *Store) RecentJobs(ctx context.Context, limit int) ([]model.Job, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,edition_id,kind,source_id,status,total,done,failed,error,payload,created_at,updated_at FROM jobs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }
 
 func normalizeSnippet(s string) string {

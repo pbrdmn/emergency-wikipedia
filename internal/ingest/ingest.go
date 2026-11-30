@@ -296,6 +296,19 @@ func (in *Ingester) SearchRemote(ctx context.Context, term string, limit int, re
 }
 
 func (in *Ingester) FetchTitle(ctx context.Context, title string, rank int) (model.Article, error) {
+	a, err := in.FetchTitleNoResolve(ctx, title, rank)
+	if err != nil {
+		return a, err
+	}
+	_, _ = in.Store.ResolveLinks(ctx, a.EditionID)
+	_ = in.Store.RefreshEditionCounts(ctx, a.EditionID)
+	return a, nil
+}
+
+// FetchTitleNoResolve stores an article but leaves edition-wide link
+// resolution to the caller. Bulk link jobs use this to avoid resolving the
+// entire link table after every article.
+func (in *Ingester) FetchTitleNoResolve(ctx context.Context, title string, rank int) (model.Article, error) {
 	ed, err := in.DefaultEdition(ctx)
 	if err != nil {
 		return model.Article{}, err
@@ -336,8 +349,6 @@ func (in *Ingester) FetchTitle(ctx context.Context, title string, rank int) (mod
 	if _, err := in.Store.UpsertArticle(ctx, ed.ID, a, res.Links); err != nil {
 		return model.Article{}, err
 	}
-	_, _ = in.Store.ResolveLinks(ctx, ed.ID)
-	_ = in.Store.RefreshEditionCounts(ctx, ed.ID)
 	return in.Store.GetArticleByTitle(ctx, parsed.Title)
 }
 

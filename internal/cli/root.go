@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/config"
 	"github.com/pbrdmn/emergency-wikipedia/internal/ingest"
+	"github.com/pbrdmn/emergency-wikipedia/internal/jobs"
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 	"github.com/pbrdmn/emergency-wikipedia/internal/progress"
@@ -742,7 +744,10 @@ func newServeCmd() *cobra.Command {
 			fetcher := func(ctx context.Context, title string) (model.Article, error) {
 				return ing.FetchTitle(ctx, title, 0)
 			}
-			return web.Run(ctx, a.lib, fetcher, addr, logRequests)
+			mgr := jobs.New(a.st, func(ctx context.Context, title string) (model.Article, error) {
+				return ing.FetchTitleNoResolve(ctx, title, 0)
+			}, log.Default())
+			return web.Run(ctx, a.lib, fetcher, mgr, addr, logRequests)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
@@ -773,7 +778,10 @@ func runTUI(cmd *cobra.Command) error {
 	fetcher := func(ctx context.Context, title string) (model.Article, error) {
 		return ing.FetchTitle(ctx, title, 0)
 	}
-	return tui.Run(ctx, a.lib, fetcher)
+	mgr := jobs.New(a.st, func(ctx context.Context, title string) (model.Article, error) {
+		return ing.FetchTitleNoResolve(ctx, title, 0)
+	}, log.Default())
+	return tui.Run(ctx, a.lib, fetcher, mgr)
 }
 
 func newStatsCmd() *cobra.Command {

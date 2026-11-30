@@ -31,7 +31,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job"}
 
 type pageData struct {
 	Title     string
@@ -56,13 +56,26 @@ type pageData struct {
 	Version          string
 	FetcherAvailable bool
 	FetchError       string
+	MissingLinks     int
+	JobsAvailable    bool
+	Job              model.Job
+	JobArticleTitle  string
+	JobArticleSlug   string
+	JobRunning       bool
+	JobPercent       int
 }
 
 type Fetcher func(context.Context, string) (model.Article, error)
 
+type JobManager interface {
+	StartFetchLinks(context.Context, int64, int) (model.Job, error)
+	GetJob(context.Context, int64) (model.Job, error)
+}
+
 type Server struct {
 	lib         *library.Library
 	fetcher     Fetcher
+	jobs        JobManager
 	fetchGroup  singleflight.Group
 	logger      *log.Logger
 	logRequests bool
@@ -70,7 +83,7 @@ type Server struct {
 	partials    *template.Template
 }
 
-func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
+func New(lib *library.Library, fetcher Fetcher, jobs JobManager) (*Server, error) {
 	funcs := template.FuncMap{
 		"safeHTML": func(s string) template.HTML { return template.HTML(s) },
 		"markSnippet": func(s string) template.HTML {
@@ -85,7 +98,7 @@ func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
 		},
 		"lower": strings.ToLower,
 	}
-	s := &Server{lib: lib, fetcher: fetcher, logger: log.Default(), pages: make(map[string]*template.Template)}
+	s := &Server{lib: lib, fetcher: fetcher, jobs: jobs, logger: log.Default(), pages: make(map[string]*template.Template)}
 	for _, name := range pageNames {
 		t, err := template.New("base").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
 		if err != nil {
@@ -93,7 +106,7 @@ func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
 		}
 		s.pages[name] = t
 	}
-	p, err := template.New("partials").Funcs(funcs).ParseFS(templateFS, "templates/partials.html", "templates/search.html", "templates/missing.html")
+	p, err := template.New("partials").Funcs(funcs).ParseFS(templateFS, "templates/partials.html", "templates/search.html", "templates/missing.html", "templates/job.html")
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +124,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /print/{slug}", s.print)
 	mux.HandleFunc("GET /missing", s.missing)
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
+	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
+	mux.HandleFunc("GET /jobs/{id}", s.job)
+	mux.HandleFunc("GET /jobs/{id}/status", s.jobStatus)
 	mux.HandleFunc("GET /bookmarks", s.bookmarks)
 	mux.HandleFunc("POST /bookmarks/{id}", s.toggleBookmark)
 	mux.HandleFunc("GET /history", s.history)
@@ -138,7 +154,7 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) baseData(ctx context.Context) pageData {
-	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil}
+	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil, JobsAvailable: s.jobs != nil}
 	ed, err := s.lib.Edition(ctx)
 	if err == nil {
 		d.Edition = ed
@@ -227,6 +243,15 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 	d.Bookmarked = v.Bookmarked
 	d.HasImage = v.HasImage
 	d.Print = printMode
+	if !printMode && s.jobs != nil {
+		if links, err := s.lib.Store.OutgoingLinks(ctx, v.Article.ID); err == nil {
+			for _, l := range links {
+				if l.TargetID == 0 {
+					d.MissingLinks++
+				}
+			}
+		}
+	}
 	d.PageClass = "reader"
 	for _, h := range v.TOC {
 		d.TOC = append(d.TOC, struct {
@@ -404,6 +429,86 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "cross-origin job rejected", http.StatusForbidden)
+		return
+	}
+	if s.jobs == nil {
+		http.Error(w, "background link fetching is not available", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)
+	if err != nil || articleID <= 0 {
+		http.Error(w, "invalid article id", http.StatusBadRequest)
+		return
+	}
+	job, err := s.jobs.StartFetchLinks(r.Context(), articleID, 0)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
+}
+
+func (s *Server) job(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if s.jobs == nil {
+		http.NotFound(w, r)
+		return
+	}
+	job, err := s.jobs.GetJob(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	d := s.baseData(r.Context())
+	d.Title = "Background job"
+	d.Job = job
+	d.JobRunning = job.Status == "queued" || job.Status == "running"
+	if job.Total > 0 {
+		d.JobPercent = job.Done * 100 / job.Total
+	}
+	if a, err := s.lib.Store.GetArticleByID(r.Context(), job.SourceID); err == nil {
+		d.JobArticleTitle = a.Title
+		d.JobArticleSlug = a.Slug
+	}
+	s.render(w, "job", d)
+}
+
+func (s *Server) jobStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || s.jobs == nil {
+		http.NotFound(w, r)
+		return
+	}
+	job, err := s.jobs.GetJob(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	d := s.baseData(r.Context())
+	d.Job = job
+	d.JobRunning = job.Status == "queued" || job.Status == "running"
+	if job.Total > 0 {
+		d.JobPercent = job.Done * 100 / job.Total
+	}
+	if a, err := s.lib.Store.GetArticleByID(r.Context(), job.SourceID); err == nil {
+		d.JobArticleTitle = a.Title
+		d.JobArticleSlug = a.Slug
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = s.partials.ExecuteTemplate(w, "job_status", d)
+}
+
 func (s *Server) image(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -479,8 +584,8 @@ func (s *Server) requestLogger(next http.Handler) http.Handler {
 }
 
 // Run starts the HTTP server and blocks until the context is cancelled.
-func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, addr string, logRequests bool) error {
-	s, err := New(lib, fetcher)
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobManager, addr string, logRequests bool) error {
+	s, err := New(lib, fetcher, jobs)
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -37,10 +38,16 @@ const (
 
 type Fetcher func(context.Context, string) (appmodel.Article, error)
 
+type JobManager interface {
+	StartFetchLinks(context.Context, int64, int) (appmodel.Job, error)
+	GetJob(context.Context, int64) (appmodel.Job, error)
+}
+
 type model struct {
 	lib     *library.Library
 	ctx     context.Context
 	fetcher Fetcher
+	jobs    JobManager
 
 	w, h        int
 	screen      screen
@@ -68,6 +75,8 @@ type model struct {
 	err       error
 	loading   bool
 	showImage bool
+	jobID     int64
+	jobActive bool
 }
 
 type statsMsg struct {
@@ -101,8 +110,12 @@ type historyMsg struct {
 }
 type statusMsg string
 type errMsg struct{ err error }
+type jobMsg struct {
+	job appmodel.Job
+	err error
+}
 
-func Run(ctx context.Context, lib *library.Library, fetcher Fetcher) error {
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobManager) error {
 	ti := textinput.New()
 	ti.Placeholder = "Search the offline library…"
 	ti.CharLimit = 200
@@ -116,7 +129,7 @@ func Run(ctx context.Context, lib *library.Library, fetcher Fetcher) error {
 	li.Placeholder = "Filter links…"
 	li.CharLimit = 100
 	li.Width = 50
-	m := model{lib: lib, ctx: ctx, fetcher: fetcher, input: ti, linkInput: li, screen: screenHome, w: initialW, h: initialH, showImage: true}
+	m := model{lib: lib, ctx: ctx, fetcher: fetcher, jobs: jobs, input: ti, linkInput: li, screen: screenHome, w: initialW, h: initialH, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -224,6 +237,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.err = msg.err
 		m.status = msg.err.Error()
+		return m, nil
+	case jobMsg:
+		if msg.err != nil {
+			m.jobActive = false
+			m.status = "Link fetch failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.jobID = msg.job.ID
+		m.jobActive = msg.job.Status == "queued" || msg.job.Status == "running"
+		if m.jobActive {
+			m.status = fmt.Sprintf("Fetching linked articles: %d/%d · %d failed", msg.job.Done, msg.job.Total, msg.job.Failed)
+			return m, m.pollJob()
+		}
+		if m.lib != nil && m.article.Article.ID > 0 {
+			if links, err := m.lib.Store.OutgoingLinks(m.ctx, m.article.Article.ID); err == nil {
+				m.links = links
+			}
+		}
+		if msg.job.Status == "done" {
+			m.status = fmt.Sprintf("Linked articles fetched: %d done, %d failed", msg.job.Done, msg.job.Failed)
+		} else {
+			m.status = fmt.Sprintf("Link fetch %s: %d done, %d failed", msg.job.Status, msg.job.Done, msg.job.Failed)
+		}
 		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -574,6 +610,34 @@ func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q", "esc", "h":
 		m.screen = screenArticle
 		return m, nil
+	case "a":
+		if m.jobs == nil {
+			m.status = "Background link fetching is not available"
+			return m, nil
+		}
+		if m.jobActive {
+			m.status = "Link fetch already running"
+			return m, nil
+		}
+		missing := 0
+		for _, l := range m.links {
+			if l.TargetID == 0 {
+				missing++
+			}
+		}
+		if missing == 0 {
+			m.status = "No missing links to fetch"
+			return m, nil
+		}
+		job, err := m.jobs.StartFetchLinks(m.ctx, m.article.Article.ID, 0)
+		if err != nil {
+			m.status = "Could not start link fetch: " + err.Error()
+			return m, nil
+		}
+		m.jobID = job.ID
+		m.jobActive = true
+		m.status = fmt.Sprintf("Fetching %d missing linked articles…", missing)
+		return m, m.pollJob()
 	case "m":
 		m.showMissingLinks = !m.showMissingLinks
 		m.selected = 0
@@ -654,6 +718,14 @@ func (m model) filteredLinks() []appmodel.Link {
 		return append(internal, missing...)
 	}
 	return internal
+}
+
+func (m model) pollJob() tea.Cmd {
+	id := m.jobID
+	return tea.Tick(800*time.Millisecond, func(time.Time) tea.Msg {
+		j, err := m.jobs.GetJob(m.ctx, id)
+		return jobMsg{job: j, err: err}
+	})
 }
 
 func (m model) fetchArticle(title string) tea.Cmd {
@@ -1021,7 +1093,7 @@ func (m model) hints() string {
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:
-		return "j/k select · l open · f fetch missing · m missing · / filter · h back · ? help"
+		return "j/k select · l open · f fetch · a all missing · m missing · / filter · h back"
 	default:
 		return "esc back · ctrl+c quit"
 	}

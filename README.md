@@ -118,6 +118,13 @@ h        back
 
 Missing links are hidden by default so the offline-available links stay useful.
 
+Press `a` in the link picker to fetch **all missing links from the current
+article** in the background. Progress appears in the status line. When the job
+finishes, link targets and backlinks are refreshed automatically.
+
+The web article page has a matching **Fetch missing links** button. It opens a
+background job page with a live progress bar.
+
 ### Add lead images to an existing library
 
 ```bash
