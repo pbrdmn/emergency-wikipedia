@@ -81,10 +81,13 @@ Useful flags:
 | `--months` | `60` | Months of pageview data to rank |
 | `--jobs` | `4` | Parallel article fetches |
 | `--refresh` | `false` | Re-fetch articles already in the library |
+| `--progress` | `auto` | `auto`, `plain`, or `none` |
 | `--edition` | `default` | Edition name in the database |
 | `--db` | XDG data path | Database path |
 
-The build is resumable: if interrupted, run the same command again.
+The build is resumable: if interrupted, run the same command again. Existing articles are skipped unless `--refresh` is used.
+
+The command reports four phases: pageview ranking, title resolution, article fetching, and link/search indexing. Use `--progress plain` for line-based logs or `--progress none` for no progress output. Run `wiki download --help` for full flag descriptions and examples.
 
 ### Read
 

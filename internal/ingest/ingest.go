@@ -25,7 +25,7 @@ type Options struct {
 	Lang      string
 	UserAgent string
 	Refresh   bool
-	Progress  func(done, total int, title string)
+	Progress  func(phase string, done, total int, detail string)
 }
 
 type Ingester struct {
@@ -53,6 +53,11 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 	if opts.Lang == "" {
 		opts.Lang = "en"
 	}
+	report := func(phase string, done, total int, detail string) {
+		if opts.Progress != nil {
+			opts.Progress(phase, done, total, detail)
+		}
+	}
 	params := fmt.Sprintf(`{"top":%d,"months":%d,"ranking":"pageviews"}`, opts.Top, opts.Months)
 	ed, err := in.Store.GetOrCreateEdition(ctx, opts.Edition, opts.Lang, "api", "", params)
 	if err != nil {
@@ -62,19 +67,29 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 		return ed, err
 	}
 
-	candidates, err := in.Client.TopCandidates(ctx, opts.Months)
+	candidates, err := in.Client.TopCandidates(ctx, opts.Months, func(done, total int, detail string) {
+		report("ranking", done, total, detail)
+	})
 	if err != nil {
 		return ed, err
 	}
 	if len(candidates) < opts.Top && opts.Months < 132 {
-		if more, err := in.Client.TopCandidates(ctx, 132); err == nil && len(more) > len(candidates) {
+		if more, err := in.Client.TopCandidates(ctx, 132, func(done, total int, detail string) {
+			report("ranking", done, total, detail+" (extending history)")
+		}); err == nil && len(more) > len(candidates) {
 			candidates = more
 		}
 	}
 	if len(candidates) == 0 {
 		return ed, fmt.Errorf("no pageview candidates returned")
 	}
-	pages, err := in.Client.ResolveTitles(ctx, candidates)
+	resolveCount := opts.Top + max(200, opts.Top/5)
+	if resolveCount > len(candidates) {
+		resolveCount = len(candidates)
+	}
+	pages, err := in.Client.ResolveTitles(ctx, candidates[:resolveCount], func(done, total int, detail string) {
+		report("resolving", done, total, detail)
+	})
 	if err != nil {
 		return ed, err
 	}
@@ -91,17 +106,39 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 		pages = pages[:opts.Top]
 	}
 
-	slugs := assignSlugs(pages)
+	known, err := in.Store.KnownTitleSlugs(ctx, ed.ID)
+	if err != nil {
+		return ed, err
+	}
+	slugs := assignSlugs(pages, known)
 	resolver := func(title string) (string, bool) {
 		s, ok := slugs[strings.ToLower(title)]
 		return s, ok
 	}
 
-	var done atomic.Int64
-	total := len(pages)
-	if opts.Progress != nil {
-		opts.Progress(0, total, "")
+	type fetchItem struct {
+		page wikiapi.Page
+		rank int
 	}
+	items := make([]fetchItem, 0, len(pages))
+	cached := 0
+	for i, p := range pages {
+		if !opts.Refresh {
+			if _, ok := known[strings.ToLower(p.Title)]; ok {
+				cached++
+				continue
+			}
+		}
+		items = append(items, fetchItem{page: p, rank: i + 1})
+	}
+	total := len(items)
+	if cached > 0 {
+		report("fetching", 0, total, fmt.Sprintf("%d already cached", cached))
+	} else {
+		report("fetching", 0, total, "")
+	}
+
+	var done atomic.Int64
 	type job struct {
 		page wikiapi.Page
 		rank int
@@ -117,15 +154,6 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 				return
 			}
 			p := j.page
-			if !opts.Refresh {
-				if exists, _ := in.Store.HasArticleTitle(ctx, ed.ID, p.Title); exists {
-					n := done.Add(1)
-					if opts.Progress != nil {
-						opts.Progress(int(n), total, p.Title+" (cached)")
-					}
-					continue
-				}
-			}
 			parsed, err := in.Client.Parse(ctx, p.Title)
 			if err == nil {
 				base, _ := url.Parse("https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(p.Title, " ", "_")))
@@ -159,20 +187,18 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 				_ = in.Store.SetIngestState(ctx, ed.ID, p.Title, "done", "")
 			}
 			n := done.Add(1)
-			if opts.Progress != nil {
-				opts.Progress(int(n), total, p.Title)
-			}
+			report("fetching", int(n), total, p.Title)
 		}
 	}
 	wg.Add(opts.Jobs)
 	for i := 0; i < opts.Jobs; i++ {
 		go worker()
 	}
-	for i, p := range pages {
+	for _, it := range items {
 		select {
 		case <-ctx.Done():
 			break
-		case jobs <- job{page: p, rank: i + 1}:
+		case jobs <- job{page: it.page, rank: it.rank}:
 		}
 		if ctx.Err() != nil {
 			break
@@ -181,15 +207,17 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 	close(jobs)
 	wg.Wait()
 
+	report("linking", 0, 1, "")
 	if _, err := in.Store.ResolveLinks(ctx, ed.ID); err != nil {
 		return ed, err
 	}
 	_ = in.Store.RefreshEditionCounts(ctx, ed.ID)
+	report("linking", 1, 1, "")
 	if ctx.Err() != nil {
 		_ = in.Store.SetEditionStatus(ctx, ed.ID, "partial")
 		return ed, ctx.Err()
 	}
-	if done.Load() == 0 {
+	if done.Load() == 0 && cached == 0 {
 		_ = in.Store.SetEditionStatus(ctx, ed.ID, "failed")
 		if firstErr != nil {
 			return ed, firstErr
@@ -199,21 +227,31 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 	if err := in.Store.SetEditionStatus(ctx, ed.ID, "ready"); err != nil {
 		return ed, err
 	}
+	report("optimizing", 0, 1, "")
 	_ = in.Store.Optimize(ctx)
+	report("optimizing", 1, 1, "")
 	ed, err = in.Store.EditionByName(ctx, opts.Edition)
 	return ed, err
 }
 
-func assignSlugs(pages []wikiapi.Page) map[string]string {
+func assignSlugs(pages []wikiapi.Page, known map[string]string) map[string]string {
 	used := make(map[string]string)
-	out := make(map[string]string, len(pages))
+	out := make(map[string]string, len(known)+len(pages))
+	for title, slug := range known {
+		out[strings.ToLower(title)] = slug
+		used[slug] = title
+	}
 	for _, p := range pages {
+		key := strings.ToLower(p.Title)
+		if _, ok := out[key]; ok {
+			continue
+		}
 		slug := store.Slugify(p.Title)
 		if other, ok := used[slug]; ok && !strings.EqualFold(other, p.Title) {
 			slug = fmt.Sprintf("%s-%d", slug, p.PageID)
 		}
 		used[slug] = p.Title
-		out[strings.ToLower(p.Title)] = slug
+		out[key] = slug
 	}
 	return out
 }

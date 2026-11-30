@@ -61,13 +61,16 @@ func New(ua, lang string) *Client {
 	}
 }
 
-func (c *Client) TopCandidates(ctx context.Context, months int) ([]Candidate, error) {
+func (c *Client) TopCandidates(ctx context.Context, months int, progress func(done, total int, detail string)) ([]Candidate, error) {
 	if months <= 0 {
 		months = 24
 	}
 	byTitle := make(map[string]*Candidate)
 	now := time.Now().UTC()
 	for i := 1; i <= months; i++ {
+		if progress != nil {
+			progress(i-1, months, "")
+		}
 		t := now.AddDate(0, -i, 0)
 		u := fmt.Sprintf("https://wikimedia.org/api/rest_v1/metrics/pageviews/top/%s.wikipedia/all-access/%d/%02d/all-days", c.lang, t.Year(), int(t.Month()))
 		var resp struct {
@@ -81,9 +84,15 @@ func (c *Client) TopCandidates(ctx context.Context, months int) ([]Candidate, er
 		}
 		if err := c.getJSON(ctx, u, &resp); err != nil {
 			// A missing month should not abort the whole ranking.
+			if progress != nil {
+				progress(i, months, fmt.Sprintf("%d-%02d (unavailable)", t.Year(), int(t.Month())))
+			}
 			continue
 		}
 		if len(resp.Items) == 0 {
+			if progress != nil {
+				progress(i, months, fmt.Sprintf("%d-%02d", t.Year(), int(t.Month())))
+			}
 			continue
 		}
 		for _, a := range resp.Items[0].Articles {
@@ -100,6 +109,9 @@ func (c *Client) TopCandidates(ctx context.Context, months int) ([]Candidate, er
 			if a.Rank > 0 && (cc.Rank == 0 || a.Rank < cc.Rank) {
 				cc.Rank = a.Rank
 			}
+		}
+		if progress != nil {
+			progress(i, months, fmt.Sprintf("%d-%02d", t.Year(), int(t.Month())))
 		}
 	}
 	out := make([]Candidate, 0, len(byTitle))
@@ -118,7 +130,7 @@ func (c *Client) TopCandidates(ctx context.Context, months int) ([]Candidate, er
 	return out, nil
 }
 
-func (c *Client) ResolveTitles(ctx context.Context, candidates []Candidate) ([]Page, error) {
+func (c *Client) ResolveTitles(ctx context.Context, candidates []Candidate, progress func(done, total int, detail string)) ([]Page, error) {
 	const batch = 50
 	byLower := make(map[string]Candidate, len(candidates))
 	for _, c := range candidates {
@@ -126,7 +138,12 @@ func (c *Client) ResolveTitles(ctx context.Context, candidates []Candidate) ([]P
 	}
 	seen := make(map[string]bool)
 	var pages []Page
+	batches := (len(candidates) + batch - 1) / batch
+	batchNo := 0
 	for start := 0; start < len(candidates); start += batch {
+		if progress != nil {
+			progress(batchNo, batches, "")
+		}
 		end := start + batch
 		if end > len(candidates) {
 			end = len(candidates)
@@ -192,6 +209,10 @@ func (c *Client) ResolveTitles(ctx context.Context, candidates []Candidate) ([]P
 				seen[strings.ToLower(p.Title)] = true
 				pages = append(pages, p)
 			}
+		}
+		batchNo++
+		if progress != nil {
+			progress(batchNo, batches, "")
 		}
 	}
 	return pages, nil

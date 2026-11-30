@@ -22,6 +22,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/config"
 	"github.com/pbrdmn/emergency-wikipedia/internal/ingest"
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
+	"github.com/pbrdmn/emergency-wikipedia/internal/progress"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 	"github.com/pbrdmn/emergency-wikipedia/internal/tui"
 	"github.com/pbrdmn/emergency-wikipedia/internal/web"
@@ -43,9 +44,28 @@ func Execute() error {
 
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "wiki",
-		Short:         "Offline Wikipedia for emergencies",
-		Long:          "wiki builds, searches, reads and serves a local-first offline edition of English Wikipedia.",
+		Use:   "wiki",
+		Short: "Offline Wikipedia for emergencies",
+		Long: `wiki builds, searches, reads and serves a local-first offline edition of English Wikipedia.
+
+Common workflows:
+  wiki download --top 1000          Fast starter edition
+  wiki download --top 10000         Default full edition
+  wiki fetch "black hole"           Add one article on demand
+  wiki                              Open the terminal reader
+  wiki serve                        Open the web reader
+  wiki zim download top100          Download a Kiwix pack
+  wiki zim import file.zim          Import a downloaded pack
+
+For all download options:
+  wiki download --help
+
+Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
+		Example: `  wiki download --top 1000
+  wiki download --top 10000 --months 60
+  wiki fetch "black hole"
+  wiki serve
+  wiki tui`,
 		Version:       Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -58,7 +78,6 @@ func newRoot() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().String("db", "", "path to the library database")
-	root.PersistentFlags().Bool("verbose", false, "verbose output")
 
 	root.SetVersionTemplate(`{{.Name}} {{.Version}}
 `)
@@ -108,9 +127,28 @@ func newDownloadCmd() *cobra.Command {
 	var top, months, jobs int
 	var edition string
 	var refresh bool
+	var progressMode string
 	cmd := &cobra.Command{
 		Use:   "download",
 		Short: "Build an offline edition from Wikimedia pageview rankings",
+		Long: `Build an offline edition from Wikimedia pageview rankings.
+
+The download runs in four phases:
+  1. Fetch monthly pageview rankings.
+  2. Resolve titles and redirects.
+  3. Fetch and normalize article HTML.
+  4. Build internal links and the search index.
+
+Articles already in the library are skipped unless --refresh is used, so
+interrupted downloads can be resumed by running the same command again.
+
+A 10,000-article text-only edition usually takes 30-60 minutes and about
+1-3 GB of disk space, depending on network speed and API throttling.`,
+		Example: `  wiki download --top 1000
+  wiki download --top 10000 --months 60
+  wiki download --top 10000 --jobs 6
+  wiki download --top 10000 --refresh
+  wiki download --top 10000 --edition full`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
 			if err != nil {
@@ -122,11 +160,12 @@ func newDownloadCmd() *cobra.Command {
 			if top <= 0 {
 				return fmt.Errorf("--top must be positive")
 			}
-			fmt.Fprintf(os.Stderr, "Selecting up to %d popular articles (%d months of pageviews)…\n", top, months)
-			pp := &progressPrinter{}
+			pp := progress.New(progressMode)
+			pp.Line("Building edition %q with up to %d articles (%d months of pageviews).", edition, top, months)
+			pp.Line("This is resumable; press Ctrl+C and rerun the same command if needed.")
 			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
-			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Progress: pp.update})
-			pp.finish()
+			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Progress: pp.Update})
+			pp.Finish()
 			if err != nil {
 				return err
 			}
@@ -135,11 +174,12 @@ func newDownloadCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&top, "top", 10000, "number of popular articles to store")
-	cmd.Flags().IntVar(&months, "months", 60, "months of pageview history to rank")
-	cmd.Flags().IntVar(&jobs, "jobs", 4, "parallel downloads")
-	cmd.Flags().StringVar(&edition, "edition", "default", "edition name")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch articles already in the library")
+	cmd.Flags().IntVar(&top, "top", 10000, "number of ranked articles to keep (use 1000 for a quick start)")
+	cmd.Flags().IntVar(&months, "months", 60, "months of pageview history used for ranking")
+	cmd.Flags().IntVar(&jobs, "jobs", 4, "concurrent Wikipedia requests, 2-6 recommended")
+	cmd.Flags().StringVar(&edition, "edition", "default", "edition name; use separate names for separate libraries")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch already-cached articles instead of skipping them")
+	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
 	return cmd
 }
 
@@ -149,7 +189,14 @@ func newFetchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fetch \"term\"",
 		Short: "Search Wikipedia online and cache an article locally",
-		Args:  cobra.ExactArgs(1),
+		Long: `Search English Wikipedia online, cache the result list, and add the selected
+article to the offline library. Repeating the same search works offline from
+the cached result list.`,
+		Example: `  wiki fetch "black hole"
+  wiki fetch "black hole" --first --no-show
+  wiki fetch "black hole" --offline
+  wiki fetch "black hole" --refresh`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
 			if err != nil {
@@ -676,9 +723,11 @@ func newZimCmd() *cobra.Command {
 			defer a.close()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			pp := &progressPrinter{}
-			ed, err := zim.Import(ctx, a.st, args[0], zim.ImportOptions{Edition: edition, Limit: limit, Progress: pp.update})
-			pp.finish()
+			pp := progress.New("auto")
+			ed, err := zim.Import(ctx, a.st, args[0], zim.ImportOptions{Edition: edition, Limit: limit, Progress: func(done, total int, title string) {
+				pp.Update("fetching", done, total, title)
+			}})
+			pp.Finish()
 			if err != nil {
 				return err
 			}
@@ -706,34 +755,6 @@ func showView(lib *library.Library, v library.ArticleView, format string) error 
 		fmt.Printf("%s\n\n%s\n", v.Article.Title, v.Article.Text)
 	}
 	return nil
-}
-
-type progressPrinter struct {
-	mu   sync.Mutex
-	last time.Time
-}
-
-func (p *progressPrinter) update(done, total int, title string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if done != total && time.Since(p.last) < 200*time.Millisecond {
-		return
-	}
-	p.last = time.Now()
-	if total > 0 {
-		fmt.Fprintf(os.Stderr, "\r  %d/%d  %-60.60s", done, total, title)
-	} else {
-		fmt.Fprintf(os.Stderr, "\r  %d  %-60.60s", done, title)
-	}
-	if done == total {
-		fmt.Fprintln(os.Stderr)
-	}
-}
-
-func (p *progressPrinter) finish() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fmt.Fprintln(os.Stderr)
 }
 
 type byteProgress struct {
