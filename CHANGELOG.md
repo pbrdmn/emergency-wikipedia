@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-11-30
+
+### Fixed
+
+- Articles opened from search results now remember the results screen, so
+  `q`, `h` or `Esc` returns to the search page instead of home or the current
+  article.
+- Bookmark/history and random-article navigation now record their previous
+  screen correctly.
+- Added tests for previous-screen tracking.
+
 ## [0.3.3] - 2026-11-30
 
 ### Fixed
