@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-11-30
+
+### Fixed
+
+- Search results, bookmarks, history and the link picker now size themselves
+  from the actual terminal height and scroll within their available space.
+- Long titles and snippets are truncated instead of wrapping and overflowing the
+  viewport.
+- Added scroll indicators showing how many items remain above or below.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
