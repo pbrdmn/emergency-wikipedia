@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-30
+
+### Added
+
+- A dedicated terminal article renderer with readable paragraphs, headings,
+  quick-facts infoboxes, ordinary table rows, clean link labels and missing-link
+  markers.
+- Vim-style navigation in the TUI: `j/k` for movement, `h` to go back, `l` or
+  `Enter` to open, and `L` for the link picker.
+- An article back-stack so following internal links and pressing `h` returns to
+  the previous article and scroll position.
+- Link picker support for both available and missing links.
+- Lead image support:
+  - images are captured during API downloads and on-demand fetches
+  - displayed in the web UI
+  - rendered as truecolor half-blocks in the TUI, with `i` to toggle
+  - `wiki enrich` adds lead images to existing libraries
+  - `--media lead|none` controls ingestion
+- `wiki doctor --fix-links` repairs link targets and edition counts after an
+  interrupted download.
+
+### Changed
+
+- Article search results now focus the result list after a search; press `/` to
+  return to the query field.
+- Link resolution falls back to article titles at read time, so an incomplete
+  bulk resolution phase no longer hides links.
+
+### Fixed
+
+- TUI no longer shows raw `/wiki` and `/missing` URLs.
+- Infobox tables no longer render as broken pipe tables.
+- Missing spaces between inline links and surrounding text were fixed.
+- Interrupted builds can be repaired without rebuilding every article.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
