@@ -637,33 +637,59 @@ func newStatsCmd() *cobra.Command {
 }
 
 func newDoctorCmd() *cobra.Command {
-	return &cobra.Command{
+	var fixLinks bool
+	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check database health and editions",
+		Long: `Check SQLite integrity, search-index health and edition state.
+
+Use --fix-links after an interrupted download to resolve link targets and
+refresh article/link counts without re-downloading articles.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
 			if err != nil {
 				return err
 			}
 			defer a.close()
-			if err := a.st.Integrity(context.Background()); err != nil {
+			ctx := context.Background()
+			if err := a.st.Integrity(ctx); err != nil {
 				return fmt.Errorf("integrity check failed: %w", err)
 			}
-			st, err := a.lib.Stats(context.Background())
+			if fixLinks {
+				if _, err := a.st.RepairLinks(ctx); err != nil {
+					return fmt.Errorf("repair links: %w", err)
+				}
+				if ed, err := a.lib.Edition(ctx); err == nil && ed.Status == "building" {
+					_ = a.st.SetEditionStatus(ctx, ed.ID, "partial")
+				}
+			}
+			st, err := a.lib.Stats(ctx)
 			if err != nil {
 				return err
 			}
+			unresolved, _ := a.st.UnresolvedLinkCount(ctx)
 			fmt.Println("Database:  ok")
 			fmt.Printf("Path:      %s\n", a.cfg.DBPath)
 			fmt.Printf("Edition:   %s (%s)\n", st.Edition.Name, st.Edition.Status)
 			fmt.Printf("Articles:  %d\n", st.Articles)
-			fmt.Printf("Links:     %d (%d resolved)\n", st.Links, st.Resolved)
+			if fixLinks {
+				fmt.Printf("Repaired:  %d of %d link targets resolved\n", st.Resolved, st.Links)
+			}
+			fmt.Printf("Links:     %d (%d resolved, %d unresolved)\n", st.Links, st.Resolved, unresolved)
 			if st.Articles == 0 {
 				fmt.Println("Library is empty. Run: wiki download --top 10000")
+			}
+			if st.Edition.Status == "building" || st.Edition.Status == "partial" {
+				fmt.Println("Hint: the build is incomplete. Resume with: wiki download --top <N>")
+				if unresolved > 0 && !fixLinks {
+					fmt.Println("      or repair link targets with: wiki doctor --fix-links")
+				}
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&fixLinks, "fix-links", false, "resolve link targets and refresh counts")
+	return cmd
 }
 
 func newZimCmd() *cobra.Command {

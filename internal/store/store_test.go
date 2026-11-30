@@ -46,6 +46,14 @@ func TestStoreLifecycle(t *testing.T) {
 	if id == 0 {
 		t.Fatal("no article id")
 	}
+	outgoing, err := st.OutgoingLinks(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outgoing) != 1 || outgoing[0].TargetID != target.ID || outgoing[0].TargetSlug != "target-article" {
+		t.Fatalf("outgoing links should resolve by title before bulk repair: %#v", outgoing)
+	}
+
 	if _, err := st.ResolveLinks(ctx, ed.ID); err != nil {
 		t.Fatal(err)
 	}

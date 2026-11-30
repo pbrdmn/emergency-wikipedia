@@ -360,9 +360,14 @@ func (s *Store) Backlinks(ctx context.Context, articleID int64, limit int) ([]mo
 }
 
 func (s *Store) OutgoingLinks(ctx context.Context, articleID int64) ([]model.Link, error) {
+	// Resolve by title at read time as well as by target_id. This keeps link
+	// navigation working when a large download was interrupted before its
+	// final bulk link-resolution phase.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.target_title, COALESCE(a.slug,''), COALESCE(l.target_id,0), l.anchor, l.ordinal
-		FROM links l LEFT JOIN articles a ON a.id=l.target_id
+		SELECT l.target_title, COALESCE(a.slug,''), COALESCE(a.id, l.target_id, 0), l.anchor, l.ordinal
+		FROM links l
+		JOIN articles src ON src.id=l.source_id
+		LEFT JOIN articles a ON a.edition_id=src.edition_id AND a.title=l.target_title COLLATE NOCASE
 		WHERE l.source_id=? ORDER BY l.ordinal, l.target_title`, articleID)
 	if err != nil {
 		return nil, err
@@ -377,6 +382,43 @@ func (s *Store) OutgoingLinks(ctx context.Context, articleID int64) ([]model.Lin
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// RepairLinks resolves every stored link target for all editions and refreshes
+// edition counts. It is safe to run repeatedly.
+func (s *Store) RepairLinks(ctx context.Context) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM editions`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, id := range ids {
+		n, err := s.ResolveLinks(ctx, id)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		_ = s.RefreshEditionCounts(ctx, id)
+	}
+	return total, nil
+}
+
+func (s *Store) UnresolvedLinkCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE target_id IS NULL`).Scan(&n)
+	return n, err
 }
 
 func (s *Store) Popular(ctx context.Context, editionID int64, limit int) ([]model.SearchResult, error) {

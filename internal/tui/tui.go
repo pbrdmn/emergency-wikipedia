@@ -45,15 +45,16 @@ type model struct {
 	input    textinput.Model
 	viewport viewport.Model
 
-	stats     appmodel.Stats
-	results   []appmodel.SearchResult
-	selected  int
-	lastQuery string
-	article   library.ArticleView
-	markdown  string
-	links     []appmodel.Link
-	bookmarks []store.Bookmark
-	history   []store.HistoryEntry
+	stats        appmodel.Stats
+	results      []appmodel.SearchResult
+	selected     int
+	lastQuery    string
+	article      library.ArticleView
+	markdown     string
+	links        []appmodel.Link
+	articleStack []articleState
+	bookmarks    []store.Bookmark
+	history      []store.HistoryEntry
 
 	status  string
 	err     error
@@ -73,6 +74,13 @@ type articleMsg struct {
 	markdown string
 	links    []appmodel.Link
 	err      error
+}
+
+type articleState struct {
+	view     library.ArticleView
+	markdown string
+	links    []appmodel.Link
+	offset   int
 }
 type bookmarksMsg struct {
 	items []store.Bookmark
@@ -164,6 +172,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.results = msg.results
 		m.selected = 0
 		m.err = msg.err
+		m.input.Blur()
 		return m, nil
 	case articleMsg:
 		m.loading = false
@@ -224,55 +233,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	focused := m.input.Focused()
 	switch msg.String() {
-	case "q":
-		if strings.TrimSpace(m.input.Value()) == "" {
-			if m.screen == screenHome {
-				return m, tea.Quit
-			}
-			m.screen = screenHome
-			return m, nil
-		}
-	case "enter":
-		q := strings.TrimSpace(m.input.Value())
-		if q == "" {
-			return m, nil
-		}
-		if m.screen == screenResults && q == m.lastQuery && len(m.results) > 0 {
-			return m.openSelectedArticle(screenResults)
-		}
-		m.lastQuery = q
-		m.loading = true
-		m.screen = screenResults
-		return m, m.search(q)
-	case "esc":
-		if m.screen == screenResults {
-			m.screen = screenHome
-			m.input.Focus()
-		}
-		return m, nil
-	case "up":
-		if m.screen == screenResults && len(m.results) > 0 {
-			m.selected--
-			if m.selected < 0 {
-				m.selected = len(m.results) - 1
-			}
-			return m, nil
-		}
-	case "down":
-		if m.screen == screenResults && len(m.results) > 0 {
-			m.selected++
-			if m.selected >= len(m.results) {
-				m.selected = 0
-			}
-			return m, nil
-		}
 	case "ctrl+b":
 		m.screen = screenBookmarks
 		m.loading = true
 		m.input.Blur()
 		return m, m.loadBookmarks()
 	case "ctrl+r":
+		m.articleStack = nil
 		m.loading = true
 		return m, func() tea.Msg {
 			v, err := m.lib.Random(m.ctx)
@@ -284,24 +253,89 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
 			return articleMsg{view: v, markdown: md, links: links}
 		}
+	case "/":
+		m.screen = screenHome
+		m.input.Focus()
+		return m, nil
 	case "?":
-		if m.screen == screenHome && strings.TrimSpace(m.input.Value()) == "" {
+		if !focused || strings.TrimSpace(m.input.Value()) == "" {
 			m.prev = m.screen
 			m.screen = screenHelp
 			return m, nil
 		}
+	case "enter":
+		if m.screen == screenResults && !focused && len(m.results) > 0 {
+			return m.openSelectedArticle(screenResults)
+		}
+		q := strings.TrimSpace(m.input.Value())
+		if q == "" {
+			return m, nil
+		}
+		m.lastQuery = q
+		m.loading = true
+		m.screen = screenResults
+		m.input.Blur()
+		return m, m.search(q)
+	case "esc":
+		if m.screen == screenResults {
+			m.screen = screenHome
+			m.input.Focus()
+		} else if focused {
+			m.input.Blur()
+		}
+		return m, nil
+	case "h":
+		if !focused && m.screen == screenResults {
+			m.screen = screenHome
+			m.input.Focus()
+			return m, nil
+		}
+	case "l":
+		if !focused && m.screen == screenResults {
+			return m.openSelectedArticle(screenResults)
+		}
+	case "q":
+		if !focused && m.screen == screenResults {
+			m.screen = screenHome
+			m.input.Focus()
+			return m, nil
+		}
+	case "up", "k":
+		if !focused && m.screen == screenResults && len(m.results) > 0 {
+			m.selected--
+			if m.selected < 0 {
+				m.selected = len(m.results) - 1
+			}
+			return m, nil
+		}
+	case "down", "j":
+		if !focused && m.screen == screenResults && len(m.results) > 0 {
+			m.selected++
+			if m.selected >= len(m.results) {
+				m.selected = 0
+			}
+			return m, nil
+		}
 	}
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
-	return m, cmd
+	if focused {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
+	}
+	return m, nil
 }
 
 func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "q", "esc":
+	case "q", "esc", "h", "H":
+		if m.restoreArticle() {
+			return m, nil
+		}
 		m.screen = m.prev
-		if m.screen == screenHome || m.screen == screenResults {
+		if m.screen == screenHome {
 			m.input.Focus()
+		} else {
+			m.input.Blur()
 		}
 		return m, nil
 	case "b":
@@ -360,12 +394,25 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.status = "Opened source in browser"
 		}
 		return m, nil
-	case "l":
+	case "l", "L":
 		m.prev = screenArticle
 		m.screen = screenLinks
 		m.selected = 0
 		return m, nil
+	case "j":
+		m.viewport.LineDown(1)
+		return m, nil
+	case "k":
+		m.viewport.LineUp(1)
+		return m, nil
+	case "ctrl+d":
+		m.viewport.LineDown(max(1, m.viewport.Height/2))
+		return m, nil
+	case "ctrl+u":
+		m.viewport.LineUp(max(1, m.viewport.Height/2))
+		return m, nil
 	case "r":
+		m.articleStack = nil
 		m.loading = true
 		return m, func() tea.Msg {
 			v, err := m.lib.Random(m.ctx)
@@ -401,20 +448,21 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		n = len(m.history)
 	}
 	switch msg.String() {
-	case "q", "esc":
+	case "q", "esc", "h":
 		m.screen = screenHome
 		m.input.Focus()
-	case "up":
+		return m, nil
+	case "up", "k":
 		m.selected--
 		if m.selected < 0 {
 			m.selected = max(0, n-1)
 		}
-	case "down":
+	case "down", "j":
 		m.selected++
 		if m.selected >= n {
 			m.selected = 0
 		}
-	case "enter":
+	case "l", "enter":
 		if n == 0 {
 			return m, nil
 		}
@@ -424,6 +472,7 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			slug = m.history[m.selected].Slug
 		}
+		m.articleStack = nil
 		m.loading = true
 		return m, m.openArticle(slug, m.screen)
 	case "?":
@@ -434,31 +483,39 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var internal []appmodel.Link
-	for _, l := range m.links {
-		if l.TargetID > 0 {
-			internal = append(internal, l)
-		}
-	}
 	switch msg.String() {
-	case "q", "esc", "l":
+	case "q", "esc", "h":
 		m.screen = screenArticle
-	case "up":
+		return m, nil
+	case "up", "k":
 		m.selected--
 		if m.selected < 0 {
-			m.selected = max(0, len(internal)-1)
+			m.selected = max(0, len(m.links)-1)
 		}
-	case "down":
+	case "down", "j":
 		m.selected++
-		if len(internal) > 0 && m.selected >= len(internal) {
+		if len(m.links) > 0 && m.selected >= len(m.links) {
 			m.selected = 0
 		}
-	case "enter":
-		if len(internal) == 0 {
+	case "g":
+		m.selected = 0
+	case "G":
+		m.selected = max(0, len(m.links)-1)
+	case "l", "enter":
+		if len(m.links) == 0 {
 			return m, nil
 		}
+		link := m.links[m.selected]
+		if link.TargetID == 0 || link.TargetSlug == "" {
+			m.status = "Not in this edition: " + link.TargetTitle
+			return m, nil
+		}
+		m.pushArticle()
 		m.loading = true
-		return m, m.openArticle(internal[m.selected].TargetSlug, screenArticle)
+		return m, m.openArticle(link.TargetSlug, screenArticle)
+	case "?":
+		m.prev = m.screen
+		m.screen = screenHelp
 	}
 	return m, nil
 }
@@ -467,8 +524,38 @@ func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
 	if len(m.results) == 0 {
 		return m, nil
 	}
+	m.articleStack = nil
 	m.loading = true
 	return m, m.openArticle(m.results[m.selected].Slug, prev)
+}
+
+func (m *model) pushArticle() {
+	if m.article.Article.HTML == "" {
+		return
+	}
+	m.articleStack = append(m.articleStack, articleState{
+		view: m.article, markdown: m.markdown, links: m.links, offset: m.viewport.YOffset,
+	})
+	if len(m.articleStack) > 30 {
+		m.articleStack = m.articleStack[len(m.articleStack)-30:]
+	}
+}
+
+func (m *model) restoreArticle() bool {
+	if len(m.articleStack) == 0 {
+		return false
+	}
+	last := m.articleStack[len(m.articleStack)-1]
+	m.articleStack = m.articleStack[:len(m.articleStack)-1]
+	m.article = last.view
+	m.markdown = last.markdown
+	m.links = last.links
+	m.screen = screenArticle
+	m.input.Blur()
+	m.renderArticle()
+	m.viewport.SetYOffset(last.offset)
+	m.status = ""
+	return true
 }
 
 func (m *model) renderArticle() {
@@ -633,25 +720,31 @@ func (m model) viewHistory() string {
 }
 
 func (m model) viewLinks() string {
-	var internal []appmodel.Link
+	var b strings.Builder
+	internal := 0
 	for _, l := range m.links {
-		if l.TargetID > 0 {
-			internal = append(internal, l)
+		if l.TargetID > 0 && l.TargetSlug != "" {
+			internal++
 		}
 	}
-	var b strings.Builder
-	b.WriteString("  Links in this article\n\n")
-	if len(internal) == 0 {
-		b.WriteString("  No internal links available.\n")
+	fmt.Fprintf(&b, "  Links in this article (%d internal, %d missing)\n\n", internal, len(m.links)-internal)
+	if len(m.links) == 0 {
+		b.WriteString("  No links found in this article.\n")
 		return b.String()
 	}
-	start, end := visibleWindow(len(internal), m.selected, max(5, m.h-9))
+	start, end := visibleWindow(len(m.links), m.selected, max(5, m.h-9))
 	for i := start; i < end; i++ {
-		line := "   " + internal[i].TargetTitle
-		if i == m.selected {
-			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + internal[i].TargetTitle)
+		link := m.links[i]
+		label := link.TargetTitle
+		if link.TargetID == 0 || link.TargetSlug == "" {
+			label += "  · missing"
 		}
-		b.WriteString(line + "\n")
+		if i == m.selected {
+			label = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + label)
+		} else {
+			label = "   " + label
+		}
+		b.WriteString(label + "\n")
 	}
 	return b.String()
 }
@@ -659,19 +752,21 @@ func (m model) viewLinks() string {
 func (m model) viewHelp() string {
 	return `  Keyboard shortcuts
 
-  /            focus search (home/results)
-  enter        search, or open selected result
-  ↑/↓, j/k     move selection or scroll
-  pgup/pgdown  scroll a page
+  /            focus search
+  enter        search, or open selected item
+  h / esc      back
+  j/k, ↑/↓     move selection or scroll
+  l / enter    open selected item
+  L            choose a link while reading
+  ctrl+d/u     half-page scroll
   b            toggle bookmark
   c            copy article as Markdown
   e            export article as Markdown
   p            open print view
   o            open source on Wikipedia
-  l            choose an internal link
   r            random article
+  g / G        top / bottom
   ?            this help
-  esc / q      back, or quit from home
   ctrl+c       quit
 
   Search is local. To add an article while online:
@@ -683,13 +778,13 @@ func (m model) viewHelp() string {
 func (m model) hints() string {
 	switch m.screen {
 	case screenHome, screenResults:
-		return "enter search · ↑↓ select · ctrl+b bookmarks · ctrl+r random · ? help"
+		return "/ search · j/k select · l/enter open · h back · ctrl+b bookmarks · ? help"
 	case screenArticle:
-		return "↑↓ scroll · l links · b bookmark · c copy · e export · p print · esc back · ? help"
+		return "j/k scroll · l/L links · h back · b bookmark · c copy · e export · p print · ? help"
 	case screenBookmarks, screenHistory:
-		return "enter open · ↑↓ select · esc back"
+		return "j/k select · l/enter open · h back"
 	case screenLinks:
-		return "enter follow link · ↑↓ select · esc back"
+		return "j/k select · l/enter follow · h back"
 	default:
 		return "esc back · ctrl+c quit"
 	}
