@@ -47,7 +47,7 @@ func TestDownloadHelp(t *testing.T) {
 
 func TestFetchHelp(t *testing.T) {
 	out := helpOutput(t, "fetch", "--help")
-	for _, want := range []string{"cached result list", "--offline", "--first"} {
+	for _, want := range []string{"cached result list", "--offline", "--first", "--all"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fetch help does not contain %q:\n%s", want, out)
 		}

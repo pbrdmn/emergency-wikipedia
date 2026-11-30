@@ -98,8 +98,10 @@ The command reports four phases: pageview ranking, title resolution, article fet
 
 Opening a link to an article that is not in the library shows a missing page with
 a **Fetch and open** button. While online, it downloads and caches the article,
-then redirects to the local reader. It is protected by a same-origin check and
-deduplicates concurrent requests for the same title.
+then redirects to the local reader. The button shows a fetching indicator and
+the server logs fetch start/success/failure events. Use `wiki serve --log-requests`
+for request logging. Fetch requests are protected by a same-origin check and
+deduplicated by title.
 
 ### Link picker
 
@@ -151,9 +153,14 @@ wiki random
 ```bash
 wiki fetch "black hole"
 wiki fetch "black hole" --first --no-show
+wiki fetch "anberlin" --all
 wiki fetch "black hole" --offline
 wiki fetch "black hole" --refresh
 ```
+
+In interactive mode, choose a numbered result or enter `0` to cache all displayed
+results. `--all` does the same non-interactively. Already-cached results are
+skipped.
 
 The selected article is normalized, indexed, linked, and stored in the same
 edition. Search result lists are cached in SQLite for offline reuse.

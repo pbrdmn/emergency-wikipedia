@@ -43,6 +43,10 @@
 
   if (window.htmx) {
     htmx.config.allowEval = false;
+    document.addEventListener("htmx:afterRequest", (e) => {
+      const target = e.detail && e.detail.xhr ? e.detail.xhr.getResponseHeader("HX-Redirect") : null;
+      if (target) window.location.assign(target);
+    });
   }
 
   document.addEventListener("keydown", (e) => {

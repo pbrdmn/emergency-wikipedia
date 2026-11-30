@@ -188,7 +188,7 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 }
 
 func newFetchCmd() *cobra.Command {
-	var first, refresh, offline, noShow bool
+	var first, all, refresh, offline, noShow bool
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "fetch \"term\"",
@@ -198,6 +198,7 @@ article to the offline library. Repeating the same search works offline from
 the cached result list.`,
 		Example: `  wiki fetch "black hole"
   wiki fetch "black hole" --first --no-show
+  wiki fetch "anberlin" --all
   wiki fetch "black hole" --offline
   wiki fetch "black hole" --refresh`,
 		Args: cobra.ExactArgs(1),
@@ -209,8 +210,11 @@ the cached result list.`,
 			defer a.close()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if first && all {
+				return fmt.Errorf("--first and --all cannot be used together")
+			}
 			termText := strings.TrimSpace(args[0])
-			if !refresh {
+			if !refresh && !all {
 				if v, err := a.lib.ViewByTitle(ctx, termText); err == nil {
 					if noShow {
 						fmt.Printf("Already cached: %s\n", v.Article.Title)
@@ -228,27 +232,75 @@ the cached result list.`,
 				return fmt.Errorf("no Wikipedia results for %q", termText)
 			}
 			choice := 0
-			if !first && term.IsTerminal(int(os.Stdin.Fd())) && len(results) > 1 {
+			if !first && !all && term.IsTerminal(int(os.Stdin.Fd())) && len(results) > 1 {
 				fmt.Printf("Matches for %q:\n", termText)
 				for i, r := range results {
 					fmt.Printf("  %2d. %s\n", i+1, r.Title)
 				}
-				fmt.Printf("Choose 1-%d [1]: ", len(results))
+				fmt.Printf("Choose 1-%d, or 0 for all [1]: ", len(results))
 				line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-				if n, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && n >= 1 && n <= len(results) {
-					choice = n - 1
+				choice, all = parseFetchSelection(line, len(results))
+			}
+			targets := results[choice : choice+1]
+			if all {
+				targets = results
+			}
+
+			pp := progress.New("auto")
+			fetched := 0
+			skipped := 0
+			failed := 0
+			var cached []model.Article
+			for i, target := range targets {
+				if !refresh {
+					if _, err := a.lib.ViewByTitle(ctx, target.Title); err == nil {
+						skipped++
+						pp.Update("fetching", i+1, len(targets), target.Title+" (already cached)")
+						continue
+					}
 				}
+				a2, err := ing.FetchTitle(ctx, target.Title, 0)
+				if err != nil {
+					failed++
+					pp.Line("Failed %s: %v", target.Title, err)
+					pp.Update("fetching", i+1, len(targets), target.Title)
+					continue
+				}
+				fetched++
+				cached = append(cached, a2)
+				pp.Update("fetching", i+1, len(targets), target.Title)
 			}
-			picked := results[choice]
-			a2, err := ing.FetchTitle(ctx, picked.Title, 0)
-			if err != nil {
-				return err
+			pp.Finish()
+			if all || len(targets) > 1 {
+				fmt.Printf("Cached %d of %d articles", fetched, len(targets))
+				if skipped > 0 {
+					fmt.Printf(" (%d already cached)", skipped)
+				}
+				if failed > 0 {
+					fmt.Printf(" — %d failed", failed)
+				}
+				fmt.Println()
+			} else if fetched == 1 {
+				fmt.Fprintf(os.Stderr, "Cached %q (%d words).\n", cached[0].Title, cached[0].WordCount)
 			}
-			fmt.Fprintf(os.Stderr, "Cached %q (%d words).\n", a2.Title, a2.WordCount)
 			if noShow {
 				return nil
 			}
-			v, err := a.lib.ViewBySlug(ctx, a2.Slug)
+			var show model.Article
+			if len(cached) > 0 {
+				show = cached[0]
+			} else if skipped > 0 {
+				if v, err := a.lib.ViewByTitle(ctx, targets[0].Title); err == nil {
+					show = v.Article
+				}
+			}
+			if show.Slug == "" {
+				if failed > 0 {
+					return fmt.Errorf("no articles were cached")
+				}
+				return nil
+			}
+			v, err := a.lib.ViewBySlug(ctx, show.Slug)
 			if err != nil {
 				return err
 			}
@@ -257,11 +309,27 @@ the cached result list.`,
 		},
 	}
 	cmd.Flags().BoolVar(&first, "first", false, "cache the top result without prompting")
+	cmd.Flags().BoolVar(&all, "all", false, "cache all displayed search results")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "ignore cached search results")
 	cmd.Flags().BoolVar(&offline, "offline", false, "use only cached search results")
 	cmd.Flags().BoolVar(&noShow, "no-show", false, "cache without printing the article")
 	cmd.Flags().IntVar(&limit, "limit", 10, "number of remote search results")
 	return cmd
+}
+
+func parseFetchSelection(input string, n int) (choice int, all bool) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(input)
+	if err != nil || v < 0 || v > n {
+		return 0, false
+	}
+	if v == 0 {
+		return 0, true
+	}
+	return v - 1, false
 }
 
 func newEnrichCmd() *cobra.Command {
@@ -651,7 +719,7 @@ func newRandomCmd() *cobra.Command {
 
 func newServeCmd() *cobra.Command {
 	var addr string
-	var open bool
+	var open, logRequests bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Start the web interface",
@@ -674,11 +742,12 @@ func newServeCmd() *cobra.Command {
 			fetcher := func(ctx context.Context, title string) (model.Article, error) {
 				return ing.FetchTitle(ctx, title, 0)
 			}
-			return web.Run(ctx, a.lib, fetcher, addr)
+			return web.Run(ctx, a.lib, fetcher, addr, logRequests)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
 	cmd.Flags().BoolVar(&open, "open", true, "open the browser")
+	cmd.Flags().BoolVar(&logRequests, "log-requests", false, "log every HTTP request")
 	return cmd
 }
 

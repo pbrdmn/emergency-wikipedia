@@ -5,9 +5,11 @@
   <p>This article is not part of the current offline library. It may still be linked from other articles.</p>
   <div class="button-row">
     {{if .FetcherAvailable}}
-    <form action="/fetch" method="post" hx-post="/fetch" hx-target="#fetch-status" hx-swap="innerHTML" hx-disabled-elt="button">
+    <form action="/fetch" method="post" hx-post="/fetch" hx-target="#fetch-status" hx-swap="innerHTML"
+          hx-indicator="#fetch-spinner" hx-disabled-elt="button">
       <input type="hidden" name="title" value="{{.Title}}">
       <button class="action-btn primary" type="submit">Fetch and open</button>
+      <span id="fetch-spinner" class="htmx-indicator fetch-spinner" role="status">Fetching from Wikipedia…</span>
     </form>
     {{end}}
     <a class="action-btn" href="{{wikiURL .Title}}" target="_blank" rel="noopener">Open on Wikipedia</a>

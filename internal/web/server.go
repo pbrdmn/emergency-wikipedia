@@ -10,6 +10,7 @@ import (
 	"html"
 	"html/template"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,11 +61,13 @@ type pageData struct {
 type Fetcher func(context.Context, string) (model.Article, error)
 
 type Server struct {
-	lib        *library.Library
-	fetcher    Fetcher
-	fetchGroup singleflight.Group
-	pages      map[string]*template.Template
-	partials   *template.Template
+	lib         *library.Library
+	fetcher     Fetcher
+	fetchGroup  singleflight.Group
+	logger      *log.Logger
+	logRequests bool
+	pages       map[string]*template.Template
+	partials    *template.Template
 }
 
 func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
@@ -82,7 +85,7 @@ func New(lib *library.Library, fetcher Fetcher) (*Server, error) {
 		},
 		"lower": strings.ToLower,
 	}
-	s := &Server{lib: lib, fetcher: fetcher, pages: make(map[string]*template.Template)}
+	s := &Server{lib: lib, fetcher: fetcher, logger: log.Default(), pages: make(map[string]*template.Template)}
 	for _, name := range pageNames {
 		t, err := template.New("base").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
 		if err != nil {
@@ -117,7 +120,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /about", s.about)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
-	return securityHeaders(mux)
+	var handler http.Handler = mux
+	if s.logRequests {
+		handler = s.requestLogger(handler)
+	}
+	return securityHeaders(handler)
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -254,10 +261,15 @@ func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
 		redirectArticle(w, r, a.Slug)
 		return
 	}
+	started := time.Now()
+	s.logf("fetch: start  %q", title)
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
 	result, err, _ := s.fetchGroup.Do(strings.ToLower(title), func() (any, error) {
-		return s.fetcher(ctx, title)
+		return s.fetcher(fetchCtx, title)
 	})
 	if err != nil {
+		s.logf("fetch: error  %q: %v (%.1fs)", title, err, time.Since(started).Seconds())
 		d := s.baseData(ctx)
 		d.Title = title
 		d.FetchError = fmt.Sprintf("Could not fetch %q: %v", title, err)
@@ -273,9 +285,11 @@ func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
 	}
 	a, ok := result.(model.Article)
 	if !ok || a.Slug == "" {
+		s.logf("fetch: error  %q: empty result (%.1fs)", title, time.Since(started).Seconds())
 		http.Error(w, "fetch returned no article", http.StatusBadGateway)
 		return
 	}
+	s.logf("fetch: ok     %q -> %s (%.1fs)", title, a.Slug, time.Since(started).Seconds())
 	redirectArticle(w, r, a.Slug)
 }
 
@@ -283,7 +297,9 @@ func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
 	target := "/wiki/" + url.PathEscape(slug)
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Redirect", target)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<p>Fetched. Opening article…</p>"))
 		return
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
@@ -437,12 +453,38 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"query": q, "results": res})
 }
 
+func (s *Server) logf(format string, args ...any) {
+	if s.logger != nil {
+		s.logger.Printf(format, args...)
+	}
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: 200}
+		next.ServeHTTP(sw, r)
+		s.logf("%s %s %d %s", r.Method, r.URL.RequestURI(), sw.status, time.Since(started).Round(time.Millisecond))
+	})
+}
+
 // Run starts the HTTP server and blocks until the context is cancelled.
-func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, addr string) error {
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, addr string, logRequests bool) error {
 	s, err := New(lib, fetcher)
 	if err != nil {
 		return err
 	}
+	s.logRequests = logRequests
 	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

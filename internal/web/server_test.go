@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -249,4 +251,35 @@ func itoa(n int64) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+func TestMissingPageHasFetchFeedback(t *testing.T) {
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{Slug: "x"}, nil
+	})
+	_, body := get(t, ts.URL+"/missing?title=Sydney")
+	for _, want := range []string{"fetch-spinner", "Fetching from Wikipedia", `hx-indicator="#fetch-spinner"`, "hx-disabled-elt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing page does not contain %q", want)
+		}
+	}
+}
+
+func TestFetchLogging(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	ts, _ := testServer(t, func(context.Context, string) (model.Article, error) {
+		return model.Article{Slug: "logged", Title: "Logged"}, nil
+	})
+	resp, err := http.PostForm(ts.URL+"/fetch", url.Values{"title": {"Logged"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	out := buf.String()
+	if !strings.Contains(out, `fetch: start  "Logged"`) || !strings.Contains(out, `fetch: ok`) {
+		t.Fatalf("fetch did not log start/success:\n%s", out)
+	}
 }
