@@ -216,7 +216,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "ctrl+c":
+		case "ctrl+c", "ctrl+q":
 			return m, tea.Quit
 		}
 		switch m.screen {
@@ -285,9 +285,11 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		if m.screen == screenResults {
 			m.screen = screenHome
-			m.input.Focus()
+			m.input.Blur()
 		} else if focused {
 			m.input.Blur()
+		} else if m.screen == screenHome {
+			return m, tea.Quit
 		}
 		return m, nil
 	case "h":
@@ -301,10 +303,15 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.openSelectedArticle(screenResults)
 		}
 	case "q":
-		if !focused && m.screen == screenResults {
-			m.screen = screenHome
-			m.input.Focus()
-			return m, nil
+		if !focused {
+			if m.screen == screenResults {
+				m.screen = screenHome
+				m.input.Blur()
+				return m, nil
+			}
+			if m.screen == screenHome {
+				return m, tea.Quit
+			}
 		}
 	case "up", "k":
 		if !focused && m.screen == screenResults && len(m.results) > 0 {
@@ -823,7 +830,9 @@ func (m model) viewHelp() string {
 
   /            focus search
   enter        search, or open selected item
-  h / esc      back
+  h / esc      back (esc twice quits from home)
+  q            quit when the search field is not focused
+  ctrl+q       quit from anywhere
   j/k, ↑/↓     move selection or scroll
   l / enter    open selected item
   L            choose a link while reading
@@ -837,7 +846,7 @@ func (m model) viewHelp() string {
   r            random article
   g / G        top / bottom
   ?            this help
-  ctrl+c       quit
+  ctrl+c       quit from anywhere
 
   Search is local. To add an article while online:
     wiki fetch "article title"
@@ -848,13 +857,13 @@ func (m model) viewHelp() string {
 func (m model) hints() string {
 	switch m.screen {
 	case screenHome, screenResults:
-		return "/ search · j/k select · l/enter open · h back · ctrl+b bookmarks · ? help"
+		return "/ search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
-		return "j/k scroll · l/L links · i image · h back · b bookmark · c copy · e export · ? help"
+		return "j/k scroll · l/L links · i image · h back · b bookmark · c copy · e export · ? help · ctrl+q quit"
 	case screenBookmarks, screenHistory:
-		return "j/k select · l/enter open · h back"
+		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:
-		return "j/k select · l/enter follow · h back"
+		return "j/k select · l/enter follow · h back · ? help · ctrl+q quit"
 	default:
 		return "esc back · ctrl+c quit"
 	}
