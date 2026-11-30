@@ -688,13 +688,14 @@ func (m model) viewResults() string {
 		return "  No local matches. Try `wiki fetch \"query\"` from a shell.\n"
 	}
 	var b strings.Builder
-	if m.input.Focused() {
-		b.WriteString("  " + m.input.View() + "\n\n")
+	perPage := resultsPageSize(m.h, m.status != "")
+	start, end := visibleWindow(len(m.results), m.selected, perPage)
+	if start > 0 {
+		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
-	start, end := visibleWindow(len(m.results), m.selected, max(5, m.h-10))
 	for i := start; i < end; i++ {
 		r := m.results[i]
-		title := r.Title
+		title := truncate(r.Title, max(20, m.w-10))
 		if i == m.selected {
 			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > "+title) + "\n")
 		} else {
@@ -702,8 +703,11 @@ func (m model) viewResults() string {
 		}
 		snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "\x01", ""), "\x02", ""))
 		if snip != "" {
-			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render("     "+truncate(snip, max(30, m.w-10))) + "\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render("     "+truncate(snip, max(20, m.w-10))) + "\n")
 		}
+	}
+	if end < len(m.results) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.results)-end)))
 	}
 	return b.String()
 }
@@ -717,12 +721,21 @@ func (m model) viewBookmarks() string {
 	}
 	var b strings.Builder
 	b.WriteString("  Bookmarks\n\n")
-	for i, item := range m.bookmarks {
-		line := "   " + item.Title
+	perPage := listPageSize(m.h, m.status != "", true)
+	start, end := visibleWindow(len(m.bookmarks), m.selected, perPage)
+	if start > 0 {
+		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
+	}
+	for i := start; i < end; i++ {
+		title := truncate(m.bookmarks[i].Title, max(20, m.w-10))
+		line := "   " + title
 		if i == m.selected {
-			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + item.Title)
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + title)
 		}
 		b.WriteString(line + "\n")
+	}
+	if end < len(m.bookmarks) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.bookmarks)-end)))
 	}
 	return b.String()
 }
@@ -736,12 +749,21 @@ func (m model) viewHistory() string {
 	}
 	var b strings.Builder
 	b.WriteString("  Recently read\n\n")
-	for i, item := range m.history {
-		line := "   " + item.Title
+	perPage := listPageSize(m.h, m.status != "", true)
+	start, end := visibleWindow(len(m.history), m.selected, perPage)
+	if start > 0 {
+		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
+	}
+	for i := start; i < end; i++ {
+		title := truncate(m.history[i].Title, max(20, m.w-10))
+		line := "   " + title
 		if i == m.selected {
-			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + item.Title)
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + title)
 		}
 		b.WriteString(line + "\n")
+	}
+	if end < len(m.history) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.history)-end)))
 	}
 	return b.String()
 }
@@ -759,10 +781,14 @@ func (m model) viewLinks() string {
 		b.WriteString("  No links found in this article.\n")
 		return b.String()
 	}
-	start, end := visibleWindow(len(m.links), m.selected, max(5, m.h-9))
+	perPage := listPageSize(m.h, m.status != "", true)
+	start, end := visibleWindow(len(m.links), m.selected, perPage)
+	if start > 0 {
+		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
+	}
 	for i := start; i < end; i++ {
 		link := m.links[i]
-		label := link.TargetTitle
+		label := truncate(link.TargetTitle, max(20, m.w-16))
 		if link.TargetID == 0 || link.TargetSlug == "" {
 			label += "  · missing"
 		}
@@ -773,7 +799,14 @@ func (m model) viewLinks() string {
 		}
 		b.WriteString(label + "\n")
 	}
+	if end < len(m.links) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.links)-end)))
+	}
 	return b.String()
+}
+
+func dimLine(s string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(s) + "\n"
 }
 
 func (m model) viewHelp() string {
@@ -816,6 +849,40 @@ func (m model) hints() string {
 	default:
 		return "esc back · ctrl+c quit"
 	}
+}
+
+// resultsPageSize returns how many two-line search result entries fit while
+// leaving room for the header, scroll indicators, status line and key hints.
+func resultsPageSize(height int, hasStatus bool) int {
+	extras := 2 // scroll indicators
+	if hasStatus {
+		extras++
+	}
+	return pageSize(height, 2, extras)
+}
+
+// listPageSize returns how many one-line list entries fit.
+func listPageSize(height int, hasStatus, hasTitle bool) int {
+	extras := 2 // scroll indicators
+	if hasStatus {
+		extras++
+	}
+	if hasTitle {
+		extras += 2
+	}
+	return pageSize(height, 1, extras)
+}
+
+func pageSize(height, itemLines, extras int) int {
+	if height <= 0 {
+		height = 30
+	}
+	const chrome = 5 // app header, footer and hints
+	available := height - chrome - extras
+	if available < itemLines {
+		return 1
+	}
+	return max(1, available/itemLines)
 }
 
 func visibleWindow(n, selected, size int) (int, int) {
