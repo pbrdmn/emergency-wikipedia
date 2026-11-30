@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-11-30
+
+### Added
+
+- `s` jumps to the search screen from any non-input screen.
+- Search hints now advertise the shortcut.
+
+### Fixed
+
+- Article return target is stored separately from overlay return state, so using
+  links or help no longer makes `q`/`h`/`Esc` return to the current article.
+- Returning from an article opened from search results reliably shows the
+  result list.
+- Added tests for search shortcuts and article return behavior after overlays.
+
 ## [0.3.4] - 2026-11-30
 
 ### Fixed
