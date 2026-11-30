@@ -56,9 +56,10 @@ type model struct {
 	bookmarks    []store.Bookmark
 	history      []store.HistoryEntry
 
-	status  string
-	err     error
-	loading bool
+	status    string
+	err       error
+	loading   bool
+	showImage bool
 }
 
 type statsMsg struct {
@@ -99,7 +100,7 @@ func Run(ctx context.Context, lib *library.Library) error {
 	ti.CharLimit = 200
 	ti.Width = 60
 	ti.Focus()
-	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: 100, h: 32}
+	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: 100, h: 32, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -399,6 +400,21 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.screen = screenLinks
 		m.selected = 0
 		return m, nil
+	case "i":
+		if len(m.article.Article.Image) == 0 {
+			m.status = "No lead image for this article"
+			return m, nil
+		}
+		offset := m.viewport.YOffset
+		m.showImage = !m.showImage
+		m.renderArticle()
+		m.viewport.SetYOffset(offset)
+		if m.showImage {
+			m.status = "Lead image shown"
+		} else {
+			m.status = "Lead image hidden"
+		}
+		return m, nil
 	case "j":
 		m.viewport.LineDown(1)
 		return m, nil
@@ -577,7 +593,18 @@ func (m *model) renderArticle() {
 		return
 	}
 	header := "\n  " + m.article.Article.Title + "\n"
-	m.viewport.SetContent(header + out)
+	var img strings.Builder
+	if m.showImage && len(m.article.Article.Image) > 0 {
+		if rendered, err := renderTerminalImage(m.article.Article.Image, width); err == nil {
+			img.WriteString("\n")
+			img.WriteString(rendered)
+			if m.article.Article.ImageAlt != "" {
+				img.WriteString("  " + m.article.Article.ImageAlt + "\n")
+			}
+			img.WriteString("\n")
+		}
+	}
+	m.viewport.SetContent(header + img.String() + out)
 }
 
 func markdownRenderer(width int) (*glamour.TermRenderer, error) {
@@ -764,6 +791,7 @@ func (m model) viewHelp() string {
   e            export article as Markdown
   p            open print view
   o            open source on Wikipedia
+  i            show/hide lead image
   r            random article
   g / G        top / bottom
   ?            this help
@@ -780,7 +808,7 @@ func (m model) hints() string {
 	case screenHome, screenResults:
 		return "/ search · j/k select · l/enter open · h back · ctrl+b bookmarks · ? help"
 	case screenArticle:
-		return "j/k scroll · l/L links · h back · b bookmark · c copy · e export · p print · ? help"
+		return "j/k scroll · l/L links · i image · h back · b bookmark · c copy · e export · ? help"
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back"
 	case screenLinks:

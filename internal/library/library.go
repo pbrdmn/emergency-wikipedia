@@ -31,6 +31,7 @@ type ArticleView struct {
 	TOC        []render.Heading
 	Backlinks  []model.Backlink
 	Bookmarked bool
+	HasImage   bool
 }
 
 func (l *Library) Edition(ctx context.Context) (model.Edition, error) {
@@ -74,7 +75,7 @@ func (l *Library) view(ctx context.Context, a model.Article) (ArticleView, error
 	if err != nil {
 		return ArticleView{}, err
 	}
-	return ArticleView{Article: a, TOC: render.ExtractTOC(a.HTML), Backlinks: bl, Bookmarked: bm}, nil
+	return ArticleView{Article: a, TOC: render.ExtractTOC(a.HTML), Backlinks: bl, Bookmarked: bm, HasImage: len(a.Image) > 0}, nil
 }
 
 func (l *Library) Search(ctx context.Context, q string, limit, offset int) ([]model.SearchResult, error) {
@@ -186,4 +187,8 @@ func (l *Library) ResolveMissing(ctx context.Context, title string) (model.Artic
 		return a, fmt.Errorf("article %q is not in this offline edition", title)
 	}
 	return a, nil
+}
+
+func (l *Library) Image(ctx context.Context, id int64) ([]byte, string, error) {
+	return l.Store.GetArticleImage(ctx, id)
 }

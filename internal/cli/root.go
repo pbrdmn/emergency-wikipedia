@@ -51,6 +51,7 @@ Common workflows:
   wiki download --top 1000          Fast starter edition
   wiki download --top 10000         Default full edition
   wiki fetch "black hole"           Add one article on demand
+  wiki enrich                       Add lead images to existing articles
   wiki                              Open the terminal reader
   wiki serve                        Open the web reader
   wiki zim download top100          Download a Kiwix pack
@@ -83,6 +84,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 	root.AddCommand(
 		newDownloadCmd(),
 		newFetchCmd(),
+		newEnrichCmd(),
 		newSearchCmd(),
 		newShowCmd(),
 		newCopyCmd(),
@@ -126,7 +128,7 @@ func newDownloadCmd() *cobra.Command {
 	var top, months, jobs int
 	var edition string
 	var refresh bool
-	var progressMode string
+	var progressMode, media string
 	cmd := &cobra.Command{
 		Use:   "download",
 		Short: "Build an offline edition from Wikimedia pageview rankings",
@@ -163,7 +165,7 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 			pp.Line("Building edition %q with up to %d articles (%d months of pageviews).", edition, top, months)
 			pp.Line("This is resumable; press Ctrl+C and rerun the same command if needed.")
 			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
-			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Progress: pp.Update})
+			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Media: media, Progress: pp.Update})
 			pp.Finish()
 			if err != nil {
 				return err
@@ -179,6 +181,7 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 	cmd.Flags().StringVar(&edition, "edition", "default", "edition name; use separate names for separate libraries")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch already-cached articles instead of skipping them")
 	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
+	cmd.Flags().StringVar(&media, "media", "lead", "media policy: lead or none")
 	return cmd
 }
 
@@ -256,6 +259,48 @@ the cached result list.`,
 	cmd.Flags().BoolVar(&offline, "offline", false, "use only cached search results")
 	cmd.Flags().BoolVar(&noShow, "no-show", false, "cache without printing the article")
 	cmd.Flags().IntVar(&limit, "limit", 10, "number of remote search results")
+	return cmd
+}
+
+func newEnrichCmd() *cobra.Command {
+	var limit int
+	var editionName, progressMode string
+	cmd := &cobra.Command{
+		Use:   "enrich",
+		Short: "Add lead images to an existing offline edition",
+		Long: `Fetch lead images for existing articles without re-downloading article HTML.
+This is useful for libraries built before image support was enabled.`,
+		Example: `  wiki enrich
+  wiki enrich --limit 100
+  wiki enrich --edition default`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			ed, err := a.st.EditionByName(ctx, editionName)
+			if err != nil {
+				return fmt.Errorf("edition %q not found", editionName)
+			}
+			pp := progress.New(progressMode)
+			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+			stored, attempted, err := ing.EnrichImages(ctx, ed.ID, limit, func(done, total int, title string) {
+				pp.Update("images", done, total, title)
+			})
+			pp.Finish()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Stored %d lead images (%d articles had an image).\n", stored, attempted)
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", 0, "maximum articles to enrich")
+	cmd.Flags().StringVar(&editionName, "edition", "default", "edition name")
+	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
 	return cmd
 }
 

@@ -31,6 +31,9 @@ type Article struct {
 	Rank       int
 	Views      int64
 	FetchedAt  string
+	Image      []byte
+	ImageMIME  string
+	ImageAlt   string
 	Bookmarked bool
 	Active     bool
 }

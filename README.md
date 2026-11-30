@@ -24,14 +24,17 @@ wiki serve         # web UI at http://127.0.0.1:8080
 ## Features
 
 - **Full-text search** over titles and article text using SQLite FTS5.
-- **Article reader** with table of contents, infoboxes, tables, math, references,
-  backlinks and missing-article placeholders.
+- **Article reader** with a compact terminal rendering, quick-facts infoboxes,
+  lead images, table of contents, tables, math, references, backlinks and
+  missing-article placeholders.
 - **Terminal UI** with search, reading, link picker, bookmarks, history, copy,
   Markdown export and print view.
 - **Web UI** with HTMX search, responsive layout, dark/light themes, bookmarking,
   copy and export buttons.
 - **Offline-first**: no CDN, no remote assets, no background network access while
   reading.
+- **Lead images**: downloaded and displayed in the web UI and terminal UI, with
+  `wiki enrich` for libraries built before image support.
 - **On-demand fetch**: while online, `wiki fetch "term"` searches Wikipedia,
   caches the result list, and adds the selected article to the local library.
 - **Kiwix import**: read the same kind of ZIM archives used by Kiwix, with a small
@@ -82,12 +85,23 @@ Useful flags:
 | `--jobs` | `4` | Parallel article fetches |
 | `--refresh` | `false` | Re-fetch articles already in the library |
 | `--progress` | `auto` | `auto`, `plain`, or `none` |
+| `--media` | `lead` | `lead` for lead images, `none` for text-only |
 | `--edition` | `default` | Edition name in the database |
 | `--db` | XDG data path | Database path |
 
 The build is resumable: if interrupted, run the same command again. Existing articles are skipped unless `--refresh` is used.
 
 The command reports four phases: pageview ranking, title resolution, article fetching, and link/search indexing. Use `--progress plain` for line-based logs or `--progress none` for no progress output. Run `wiki download --help` for full flag descriptions and examples.
+
+### Add lead images to an existing library
+
+```bash
+wiki enrich
+wiki enrich --limit 100
+```
+
+This uses batched Wikimedia `pageimages` queries to add lead images without
+re-downloading article HTML. It also works for libraries imported from Kiwix.
 
 ### Read
 

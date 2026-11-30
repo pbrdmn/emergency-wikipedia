@@ -67,11 +67,40 @@ func (s *Store) migrate() error {
 		_, _ = s.db.Exec(`DROP TRIGGER IF EXISTS articles_au`)
 		_, _ = s.db.Exec(`DROP TABLE IF EXISTS articles_fts`)
 	}
+	if version > 0 && version < 3 {
+		for _, col := range []struct{ name, def string }{
+			{"image", "BLOB"},
+			{"image_mime", "TEXT NOT NULL DEFAULT ''"},
+			{"image_alt", "TEXT NOT NULL DEFAULT ''"},
+		} {
+			if !s.hasColumn("articles", col.name) {
+				_, _ = s.db.Exec(fmt.Sprintf("ALTER TABLE articles ADD COLUMN %s %s", col.name, col.def))
+			}
+		}
+	}
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	_, _ = s.db.Exec(`PRAGMA user_version = 2`)
+	_, _ = s.db.Exec(`PRAGMA user_version = 3`)
 	return nil
+}
+
+func (s *Store) hasColumn(table, column string) bool {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err == nil && name == column {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -184,16 +213,19 @@ func (s *Store) UpsertArticle(ctx context.Context, editionID int64, a *model.Art
 	}
 	var id int64
 	err = s.db.QueryRowContext(ctx, `
-		INSERT INTO articles(edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO articles(edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(edition_id,title) DO UPDATE SET
 			pageid=excluded.pageid, slug=excluded.slug, revision_id=excluded.revision_id,
 			revision_at=excluded.revision_at, source_url=excluded.source_url, html=excluded.html,
 			text=excluded.text, summary=excluded.summary, word_count=excluded.word_count,
-			rank=excluded.rank, views=excluded.views, fetched_at=excluded.fetched_at, active=1
+			rank=excluded.rank, views=excluded.views, fetched_at=excluded.fetched_at, active=1,
+			image=CASE WHEN excluded.image IS NULL THEN articles.image ELSE excluded.image END,
+			image_mime=CASE WHEN excluded.image IS NULL THEN articles.image_mime ELSE excluded.image_mime END,
+			image_alt=CASE WHEN excluded.image IS NULL THEN articles.image_alt ELSE excluded.image_alt END
 		RETURNING id`,
 		editionID, a.PageID, a.Title, a.Slug, a.RevisionID, a.RevisionAt, a.SourceURL,
-		htmlz, a.Text, a.Summary, a.WordCount, a.Rank, a.Views, a.FetchedAt, 1).Scan(&id)
+		htmlz, a.Text, a.Summary, a.WordCount, a.Rank, a.Views, a.FetchedAt, 1, nullableBytes(a.Image), a.ImageMIME, a.ImageAlt).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert article %q: %w", a.Title, err)
 	}
@@ -240,6 +272,42 @@ func (s *Store) ResolveLinks(ctx context.Context, editionID int64) (int64, error
 	return res.RowsAffected()
 }
 
+func nullableBytes(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func (s *Store) ArticleTitles(ctx context.Context, editionID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT title FROM articles WHERE edition_id=? AND active=1 ORDER BY rank=0, rank, title`, editionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetArticleImageByTitle(ctx context.Context, editionID int64, title string, data []byte, mime, alt string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE articles SET image=?, image_mime=?, image_alt=? WHERE edition_id=? AND title=? COLLATE NOCASE`, data, mime, alt, editionID, title)
+	return err
+}
+
+func (s *Store) GetArticleImage(ctx context.Context, id int64) ([]byte, string, error) {
+	var data []byte
+	var mime string
+	err := s.db.QueryRowContext(ctx, `SELECT image,image_mime FROM articles WHERE id=?`, id).Scan(&data, &mime)
+	return data, mime, err
+}
+
 func (s *Store) HasArticleTitle(ctx context.Context, editionID int64, title string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM articles WHERE edition_id=? AND title=? COLLATE NOCASE AND active=1`, editionID, title).Scan(&n)
@@ -247,17 +315,17 @@ func (s *Store) HasArticleTitle(ctx context.Context, editionID int64, title stri
 }
 
 func (s *Store) GetArticleBySlug(ctx context.Context, slug string) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active FROM articles WHERE slug=? ORDER BY edition_id DESC LIMIT 1`, slug)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE slug=? ORDER BY edition_id DESC LIMIT 1`, slug)
 	return scanArticle(row)
 }
 
 func (s *Store) GetArticleByTitle(ctx context.Context, title string) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active FROM articles WHERE title=? COLLATE NOCASE ORDER BY edition_id DESC, active DESC LIMIT 1`, title)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE title=? COLLATE NOCASE ORDER BY edition_id DESC, active DESC LIMIT 1`, title)
 	return scanArticle(row)
 }
 
 func (s *Store) GetArticleByID(ctx context.Context, id int64) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active FROM articles WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE id=?`, id)
 	return scanArticle(row)
 }
 
@@ -266,7 +334,8 @@ func scanArticle(row interface{ Scan(...any) error }) (model.Article, error) {
 	var htmlz []byte
 	var active int
 	err := row.Scan(&a.ID, &a.EditionID, &a.PageID, &a.Title, &a.Slug, &a.RevisionID, &a.RevisionAt,
-		&a.SourceURL, &htmlz, &a.Text, &a.Summary, &a.WordCount, &a.Rank, &a.Views, &a.FetchedAt, &active)
+		&a.SourceURL, &htmlz, &a.Text, &a.Summary, &a.WordCount, &a.Rank, &a.Views, &a.FetchedAt, &active,
+		&a.Image, &a.ImageMIME, &a.ImageAlt)
 	if err != nil {
 		return a, err
 	}

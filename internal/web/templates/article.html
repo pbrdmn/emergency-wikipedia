@@ -9,6 +9,12 @@
       {{if .Article.RevisionID}} · revision {{.Article.RevisionID}}{{end}}
       {{if .Article.SourceURL}} · <a href="{{.Article.SourceURL}}" target="_blank" rel="noopener">source</a>{{end}}
     </div>
+    {{if and .HasImage (not .Print)}}
+    <figure class="lead-image">
+      <img src="/image/{{.Article.ID}}" alt="{{.Article.ImageAlt}}" loading="eager">
+      {{if .Article.ImageAlt}}<figcaption>{{.Article.ImageAlt}}</figcaption>{{end}}
+    </figure>
+    {{end}}
     {{if not .Print}}
     <div class="article-actions">
       {{template "bookmark_button" .}}

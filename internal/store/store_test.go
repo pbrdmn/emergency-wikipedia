@@ -37,6 +37,7 @@ func TestStoreLifecycle(t *testing.T) {
 		Text:    "Black hole links to target article. Event horizon and gravity.",
 		Summary: "Black hole links to target.", WordCount: 8,
 		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+		Image: []byte("image-bytes"), ImageMIME: "image/png", ImageAlt: "Black hole image",
 	}
 	links := []model.Link{{TargetTitle: "Target Article", Anchor: "target", Ordinal: 0}}
 	id, err := st.UpsertArticle(ctx, ed.ID, source, links)
@@ -64,6 +65,26 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 	if got.Title != "Black Hole" || got.HTML == "" {
 		t.Fatalf("unexpected article: %#v", got)
+	}
+	if string(got.Image) != "image-bytes" || got.ImageMIME != "image/png" || got.ImageAlt != "Black hole image" {
+		t.Fatalf("image metadata not preserved: %#v", got)
+	}
+	// Re-indexing an article without a new image must not erase the old one.
+	got.Image = nil
+	got.ImageMIME = ""
+	got.ImageAlt = ""
+	if _, err := st.UpsertArticle(ctx, ed.ID, &got, links); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ResolveLinks(ctx, ed.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetArticleBySlug(ctx, "black-hole")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Image) != "image-bytes" {
+		t.Fatalf("existing image was erased: %#v", got)
 	}
 
 	res, err := st.Search(ctx, ed.ID, search.Query("event horizon"), 10, 0)

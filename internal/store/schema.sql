@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS articles (
     views       INTEGER NOT NULL DEFAULT 0,
     fetched_at  TEXT NOT NULL,
     active      INTEGER NOT NULL DEFAULT 1,
+    image       BLOB,
+    image_mime  TEXT NOT NULL DEFAULT '',
+    image_alt   TEXT NOT NULL DEFAULT '',
     UNIQUE(edition_id, title),
     UNIQUE(edition_id, slug)
 );

@@ -20,6 +20,7 @@ var phaseInfo = map[string]struct {
 	"ranking":    {1, "Pageview rankings"},
 	"resolving":  {2, "Resolving titles"},
 	"fetching":   {3, "Fetching articles"},
+	"images":     {3, "Fetching images"},
 	"linking":    {4, "Indexing links"},
 	"optimizing": {4, "Optimizing search"},
 }

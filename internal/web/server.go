@@ -48,6 +48,7 @@ type pageData struct {
 	Backlinks  []model.Backlink
 	Bookmarked bool
 	Print      bool
+	HasImage   bool
 	PageClass  string
 	Version    string
 }
@@ -103,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /history", s.history)
 	mux.HandleFunc("GET /random", s.random)
 	mux.HandleFunc("GET /export/{slug}/{format}", s.export)
+	mux.HandleFunc("GET /image/{id}", s.image)
 	mux.HandleFunc("GET /about", s.about)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
@@ -207,6 +209,7 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 	d.Article = v.Article
 	d.Backlinks = v.Backlinks
 	d.Bookmarked = v.Bookmarked
+	d.HasImage = v.HasImage
 	d.Print = printMode
 	d.PageClass = "reader"
 	for _, h := range v.TOC {
@@ -300,6 +303,25 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", slug+"."+ext))
 	}
+	_, _ = w.Write(data)
+}
+
+func (s *Server) image(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	data, mime, err := s.lib.Image(r.Context(), id)
+	if err != nil || len(data) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	_, _ = w.Write(data)
 }
 

@@ -33,6 +33,7 @@ func testServer(t *testing.T) (*httptest.Server, *store.Store) {
 		HTML: `<div class="mw-parser-output"><p>Hello offline world.</p><h2 id="section">Section</h2><p>More text.</p></div>`,
 		Text: "Hello offline world.\nSection\nMore text.", Summary: "Hello offline world.", WordCount: 6,
 		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+		Image: []byte("fake-image-bytes"), ImageMIME: "image/png", ImageAlt: "Test image",
 	}
 	if _, err := st.UpsertArticle(ctx, ed.ID, a, nil); err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func get(t *testing.T, u string) (int, string) {
 
 func TestPages(t *testing.T) {
 	ts, _ := testServer(t)
-	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md"} {
+	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1"} {
 		code, body := get(t, ts.URL+path)
 		if code != 200 {
 			t.Errorf("%s: status %d: %s", path, code, body)
@@ -73,6 +74,9 @@ func TestPages(t *testing.T) {
 	}
 	if !strings.Contains(body, "/wiki/test-article") && !strings.Contains(body, "Test Article") {
 		t.Fatal("article page missing title")
+	}
+	if !strings.Contains(body, `/image/1`) || !strings.Contains(body, "Test image") {
+		t.Fatal("article page missing lead image")
 	}
 }
 

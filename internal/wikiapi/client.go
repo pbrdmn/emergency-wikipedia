@@ -255,6 +255,101 @@ func (c *Client) Parse(ctx context.Context, title string) (Parsed, error) {
 	return Parsed{Title: resp.Parse.Title, PageID: resp.Parse.PageID, RevisionID: resp.Parse.RevID, HTML: resp.Parse.Text}, nil
 }
 
+type ImageInfo struct {
+	URL string
+	Alt string
+}
+
+// FetchImage downloads a page image with a size cap and the same polite
+// rate limiting used for API requests.
+func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, string, error) {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return nil, "", fmt.Errorf("unsupported image URL")
+	}
+	if err := c.limiter.Wait(ctx); err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", c.ua)
+	req.Header.Set("Accept", "image/*")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("image: http %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) == 0 {
+		return nil, "", fmt.Errorf("empty image")
+	}
+	ct := resp.Header.Get("Content-Type")
+	if !strings.HasPrefix(ct, "image/") {
+		ct = http.DetectContentType(data)
+	}
+	if !strings.HasPrefix(ct, "image/") {
+		return nil, "", fmt.Errorf("not an image: %s", ct)
+	}
+	return data, ct, nil
+}
+
+// PageImages returns the Wikimedia thumbnail for each title using batched
+// pageimages queries. It is used to enrich libraries built before images were
+// enabled.
+func (c *Client) PageImages(ctx context.Context, titles []string) (map[string]ImageInfo, error) {
+	const batch = 50
+	out := make(map[string]ImageInfo)
+	for start := 0; start < len(titles); start += batch {
+		end := start + batch
+		if end > len(titles) {
+			end = len(titles)
+		}
+		vals := url.Values{
+			"action":        {"query"},
+			"format":        {"json"},
+			"formatversion": {"2"},
+			"prop":          {"pageimages"},
+			"piprop":        {"thumbnail|name"},
+			"pithumbsize":   {"640"},
+			"titles":        {strings.Join(titles[start:end], "|")},
+		}
+		var resp struct {
+			Query struct {
+				Pages []struct {
+					Title     string `json:"title"`
+					PageImage string `json:"pageimage"`
+					Thumbnail *struct {
+						Source string `json:"source"`
+					} `json:"thumbnail"`
+				} `json:"pages"`
+			} `json:"query"`
+			Error *struct {
+				Code string `json:"code"`
+				Info string `json:"info"`
+			} `json:"error"`
+		}
+		if err := c.postJSON(ctx, c.apiURL, vals, &resp); err != nil {
+			return out, err
+		}
+		if resp.Error != nil {
+			return out, fmt.Errorf("wikipedia pageimages: %s: %s", resp.Error.Code, resp.Error.Info)
+		}
+		for _, p := range resp.Query.Pages {
+			if p.Thumbnail != nil && p.Thumbnail.Source != "" {
+				out[strings.ToLower(p.Title)] = ImageInfo{URL: p.Thumbnail.Source, Alt: strings.TrimSpace(p.PageImage)}
+			}
+		}
+	}
+	return out, nil
+}
+
 var tagRE = regexp.MustCompile(`<[^>]+>`)
 
 func (c *Client) Search(ctx context.Context, term string, limit int) ([]model.SearchCandidate, error) {
