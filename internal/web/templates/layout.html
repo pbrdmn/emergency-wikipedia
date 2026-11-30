@@ -12,7 +12,7 @@
 <body>
 <a class="skip" href="#content">Skip to content</a>
 <header class="topbar">
-  <a class="brand" href="/"><span class="brand-mark">W</span><span>Emergency Wikipedia</span></a>
+  <a class="brand" href="/"><span class="brand-mark">!W</span><span>Emergency Wikipedia</span></a>
   <form class="topsearch" action="/search" method="get" role="search">
     <input type="search" name="q" value="{{.Query}}" placeholder="Search the offline library…" aria-label="Search" autocomplete="off">
     <button type="submit" aria-label="Search">Search</button>
@@ -30,7 +30,7 @@
 </main>
 <footer class="footer">
   <span>Offline copy of English Wikipedia. Text is available under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</span>
-  <span>{{if .Edition.Name}}Edition: {{.Edition.Name}} · {{.Edition.ArticleCount}} articles · {{end}}wiki {{.Version}}</span>
+  <span>{{if .Edition.Name}}Edition: {{.Edition.Name}} · {{.Edition.ArticleCount}} articles · {{end}}<a href="/jobs">{{.RunningJobs}} jobs</a> · wiki {{.Version}}</span>
 </footer>
 </body>
 </html>{{end}}

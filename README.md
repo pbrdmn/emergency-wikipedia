@@ -125,6 +125,9 @@ finishes, link targets and backlinks are refreshed automatically.
 The web article page has a matching **Fetch missing links** button. It opens a
 background job page with a live progress bar.
 
+The web footer shows the number of running jobs and links to `/jobs`, which lists
+running and recent background jobs with source article and progress.
+
 ### Add lead images to an existing library
 
 ```bash

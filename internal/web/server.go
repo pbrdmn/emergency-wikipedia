@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs"}
 
 type pageData struct {
 	Title     string
@@ -68,6 +69,15 @@ type pageData struct {
 	JobRunning       bool
 	JobPercent       int
 	CSRF             string
+	RunningJobs      int
+	Jobs             []jobView
+}
+
+type jobView struct {
+	Job         model.Job
+	SourceTitle string
+	SourceSlug  string
+	Percent     int
 }
 
 type Fetcher func(context.Context, string) (model.Article, error)
@@ -131,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /missing", s.missing)
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
+	mux.HandleFunc("GET /jobs", s.jobsPage)
 	mux.HandleFunc("GET /jobs/{id}", s.job)
 	mux.HandleFunc("GET /jobs/{id}/status", s.jobStatus)
 	mux.HandleFunc("GET /bookmarks", s.bookmarks)
@@ -161,6 +172,7 @@ func securityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) baseData(ctx context.Context) pageData {
 	d := pageData{Version: version.Version, FetcherAvailable: s.fetcher != nil, JobsAvailable: s.jobs != nil, CSRF: s.csrf}
+	d.RunningJobs, _ = s.lib.Store.CountRunningJobs(ctx)
 	ed, err := s.lib.Edition(ctx)
 	if err == nil {
 		d.Edition = ed
@@ -498,6 +510,37 @@ func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
+}
+
+func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	d := s.baseData(ctx)
+	d.Title = "Background jobs"
+	jobs, err := s.lib.Store.RecentJobs(ctx, 50)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	sort.SliceStable(jobs, func(i, j int) bool {
+		ri := jobs[i].Status == "queued" || jobs[i].Status == "running"
+		rj := jobs[j].Status == "queued" || jobs[j].Status == "running"
+		if ri != rj {
+			return ri
+		}
+		return jobs[i].ID > jobs[j].ID
+	})
+	for _, job := range jobs {
+		v := jobView{Job: job}
+		if job.Total > 0 {
+			v.Percent = job.Done * 100 / job.Total
+		}
+		if a, err := s.lib.Store.GetArticleByID(ctx, job.SourceID); err == nil {
+			v.SourceTitle = a.Title
+			v.SourceSlug = a.Slug
+		}
+		d.Jobs = append(d.Jobs, v)
+	}
+	s.render(w, "jobs", d)
 }
 
 func (s *Server) job(w http.ResponseWriter, r *http.Request) {

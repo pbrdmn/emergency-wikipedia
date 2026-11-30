@@ -1,0 +1,33 @@
+{{define "content"}}
+<section class="prose-page">
+  <div class="section-head">
+    <h1>Background jobs</h1>
+    <span class="muted">{{.RunningJobs}} running</span>
+  </div>
+  {{if .Jobs}}
+  <div class="job-list">
+    {{range .Jobs}}
+    <a class="job-row" href="/jobs/{{.Job.ID}}">
+      <div class="job-main">
+        <strong>{{if eq .Job.Kind "fetch_links"}}Fetch linked articles{{else}}{{.Job.Kind}}{{end}}</strong>
+        {{if .SourceTitle}}<span class="muted"> — {{.SourceTitle}}</span>{{end}}
+      </div>
+      <div class="result-meta">
+        {{.Job.Status}} · {{.Job.Done}} / {{.Job.Total}} processed · {{.Job.Failed}} failed
+      </div>
+      {{if .Job.Total}}
+      <div class="job-progress small" role="progressbar" aria-valuemin="0" aria-valuemax="{{.Job.Total}}" aria-valuenow="{{.Job.Done}}">
+        <span style="width: {{.Percent}}%"></span>
+      </div>
+      {{end}}
+    </a>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <h2>No background jobs</h2>
+    <p>Use “Fetch missing links” on an article to start one.</p>
+  </div>
+  {{end}}
+</section>
+{{end}}

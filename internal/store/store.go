@@ -670,6 +670,12 @@ func (s *Store) JobTitles(j model.Job) []string {
 	return titles
 }
 
+func (s *Store) CountRunningJobs(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE status IN ('queued','running')`).Scan(&n)
+	return n, err
+}
+
 func (s *Store) RecentJobs(ctx context.Context, limit int) ([]model.Job, error) {
 	if limit <= 0 {
 		limit = 20

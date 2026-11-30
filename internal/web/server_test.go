@@ -81,7 +81,7 @@ func get(t *testing.T, u string) (int, string) {
 
 func TestPages(t *testing.T) {
 	ts, _ := testServer(t, nil)
-	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1"} {
+	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1", "/jobs"} {
 		code, body := get(t, ts.URL+path)
 		if code != 200 {
 			t.Errorf("%s: status %d: %s", path, code, body)
@@ -319,4 +319,27 @@ func TestSameOriginWithoutOrigin(t *testing.T) {
 
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
+}
+
+func TestJobsPageAndFooter(t *testing.T) {
+	ts, st := testServer(t, nil)
+	ctx := context.Background()
+	ed, err := st.LatestEdition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateJob(ctx, ed.ID, "fetch_links", 1, []string{"Missing Target"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get(t, ts.URL+"/jobs")
+	if code != 200 || !strings.Contains(body, "Fetch linked articles") || !strings.Contains(body, "Test Article") {
+		t.Fatalf("jobs page: %d %s", code, body)
+	}
+	_, home := get(t, ts.URL+"/")
+	if !strings.Contains(home, "!W") {
+		t.Fatal("brand mark is not !W")
+	}
+	if !strings.Contains(home, `href="/jobs"`) || !strings.Contains(home, "1 jobs") {
+		t.Fatalf("footer missing jobs count/link:\n%s", home)
+	}
 }

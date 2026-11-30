@@ -69,8 +69,9 @@ a:hover { color: var(--link-hover); text-decoration: underline; }
 .brand { display: flex; align-items: center; gap: .6rem; color: var(--fg); font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .brand:hover { text-decoration: none; }
 .brand-mark {
-  display: grid; place-items: center; width: 2rem; height: 2rem;
-  border-radius: .35rem; background: var(--accent); color: #fff; font-family: var(--serif); font-size: 1.15rem;
+  display: grid; place-items: center; min-width: 2.25rem; height: 2rem;
+  padding: 0 .25rem; border-radius: .35rem; background: var(--accent); color: #fff;
+  font-family: var(--serif); font-size: .95rem; font-weight: 700;
 }
 .topsearch { flex: 1; display: flex; max-width: 620px; }
 .topsearch input, .hero-search input, .inline-search input {
@@ -206,6 +207,11 @@ pre code { background: none; padding: 0; }
 @keyframes wikispin { to { transform: rotate(360deg); } }
 .job-progress { height: .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 1rem 0; }
 .job-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
+.job-progress.small { height: .4rem; margin: .35rem 0 0; max-width: 420px; }
+.job-list { display: grid; gap: .65rem; margin-top: 1rem; }
+.job-row { display: block; background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; padding: .8rem 1rem; color: var(--fg); }
+.job-row:hover { text-decoration: none; border-color: var(--link); }
+.job-main { font-size: .98rem; }
 .fetch-error { color: #a32626; background: color-mix(in srgb, #a32626 10%, var(--surface)); border: 1px solid color-mix(in srgb, #a32626 35%, var(--border)); border-radius: .4rem; padding: .55rem .8rem; max-width: 620px; margin: .5rem auto; }
 button.htmx-request { opacity: .6; cursor: wait; }
 .footer { display: flex; justify-content: space-between; gap: 1rem; max-width: 1180px; margin: 0 auto; padding: 1.5rem max(1rem, 3vw) 2.5rem; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
