@@ -192,8 +192,8 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 					}
 					if opts.Media != "none" {
-						if data, mime, alt, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-							a.Image, a.ImageMIME, a.ImageAlt = data, mime, alt
+						if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+							a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
 						}
 					}
 					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
@@ -359,8 +359,8 @@ func (in *Ingester) Update(ctx context.Context, opts Options) (model.Edition, er
 						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 					}
 					if opts.Media != "none" {
-						if data, mime, alt, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-							a.Image, a.ImageMIME, a.ImageAlt = data, mime, alt
+						if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+							a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
 						}
 					}
 					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
@@ -515,8 +515,8 @@ func (in *Ingester) FetchTitleNoResolve(ctx context.Context, title string, rank 
 		HTML:      res.HTML, Text: res.Text, Summary: res.Summary, WordCount: res.WordCount,
 		Rank: rank, FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 	}
-	if data, mime, alt, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-		a.Image, a.ImageMIME, a.ImageAlt = data, mime, alt
+	if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+		a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
 	}
 	if _, err := in.Store.UpsertArticle(ctx, ed.ID, a, res.Links); err != nil {
 		return model.Article{}, err
@@ -524,16 +524,16 @@ func (in *Ingester) FetchTitleNoResolve(ctx context.Context, title string, rank 
 	return in.Store.GetArticleByTitle(ctx, parsed.Title)
 }
 
-func (in *Ingester) leadImage(ctx context.Context, rawHTML string) ([]byte, string, string, error) {
+func (in *Ingester) leadImage(ctx context.Context, rawHTML string) ([]byte, string, string, string, error) {
 	imgURL, alt := render.LeadImage(rawHTML)
 	if imgURL == "" {
-		return nil, "", "", fmt.Errorf("no lead image")
+		return nil, "", "", "", fmt.Errorf("no lead image")
 	}
 	data, mime, err := in.Client.FetchImage(ctx, imgURL)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", "", err
 	}
-	return data, mime, alt, nil
+	return data, mime, alt, imgURL, nil
 }
 
 // EnrichImages fills in lead images for articles that were built before image
@@ -572,7 +572,7 @@ func (in *Ingester) EnrichImages(ctx context.Context, editionID int64, limit int
 			if err != nil {
 				continue
 			}
-			if err := in.Store.SetArticleImageByTitle(ctx, editionID, title, data, mime, info.Alt); err != nil {
+			if err := in.Store.SetArticleImageByTitle(ctx, editionID, title, data, mime, info.Alt, info.URL); err != nil {
 				return stored, attempted, err
 			}
 			stored++

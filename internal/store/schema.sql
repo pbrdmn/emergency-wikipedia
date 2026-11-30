@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS articles (
     image       BLOB,
     image_mime  TEXT NOT NULL DEFAULT '',
     image_alt   TEXT NOT NULL DEFAULT '',
+    image_source TEXT NOT NULL DEFAULT '',
     UNIQUE(edition_id, title),
     UNIQUE(edition_id, slug)
 );

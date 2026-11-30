@@ -16,26 +16,27 @@ type Edition struct {
 
 // Article is the normalized, locally stored form of a Wikipedia article.
 type Article struct {
-	ID         int64
-	EditionID  int64
-	PageID     int64
-	Title      string
-	Slug       string
-	RevisionID int64
-	RevisionAt string
-	SourceURL  string
-	HTML       string
-	Text       string
-	Summary    string
-	WordCount  int
-	Rank       int
-	Views      int64
-	FetchedAt  string
-	Image      []byte
-	ImageMIME  string
-	ImageAlt   string
-	Bookmarked bool
-	Active     bool
+	ID          int64
+	EditionID   int64
+	PageID      int64
+	Title       string
+	Slug        string
+	RevisionID  int64
+	RevisionAt  string
+	SourceURL   string
+	HTML        string
+	Text        string
+	Summary     string
+	WordCount   int
+	Rank        int
+	Views       int64
+	FetchedAt   string
+	Image       []byte
+	ImageMIME   string
+	ImageAlt    string
+	ImageSource string
+	Bookmarked  bool
+	Active      bool
 }
 
 // Link is one outbound link extracted from an article.

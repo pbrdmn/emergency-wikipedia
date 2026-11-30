@@ -36,7 +36,7 @@ func testServer(t *testing.T, fetcher Fetcher, managers ...JobManager) (*httptes
 		HTML: `<div class="mw-parser-output"><p>Hello offline world.</p><h2 id="section">Section</h2><p>More text.</p></div>`,
 		Text: "Hello offline world.\nSection\nMore text.", Summary: "Hello offline world.", WordCount: 6,
 		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
-		Image: []byte("fake-image-bytes"), ImageMIME: "image/png", ImageAlt: "Test image",
+		Image: []byte("fake-image-bytes"), ImageMIME: "image/png", ImageAlt: "Test image", ImageSource: "https://commons.wikimedia.org/wiki/File:Test.png",
 	}
 	if _, err := st.UpsertArticle(ctx, ed.ID, a, []model.Link{{TargetTitle: "Missing Target", Anchor: "missing"}}); err != nil {
 		t.Fatal(err)
@@ -94,8 +94,8 @@ func TestPages(t *testing.T) {
 	if !strings.Contains(body, "/wiki/test-article") && !strings.Contains(body, "Test Article") {
 		t.Fatal("article page missing title")
 	}
-	if !strings.Contains(body, `/image/1`) || !strings.Contains(body, "Test image") {
-		t.Fatal("article page missing lead image")
+	if !strings.Contains(body, `/image/1`) || !strings.Contains(body, "Test image") || !strings.Contains(body, "image source") {
+		t.Fatal("article page missing lead image or attribution")
 	}
 }
 

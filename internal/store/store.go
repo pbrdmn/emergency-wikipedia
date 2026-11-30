@@ -81,6 +81,7 @@ func (s *Store) migrate() error {
 			{"image", "BLOB"},
 			{"image_mime", "TEXT NOT NULL DEFAULT ''"},
 			{"image_alt", "TEXT NOT NULL DEFAULT ''"},
+			{"image_source", "TEXT NOT NULL DEFAULT ''"},
 		} {
 			if !s.hasColumn("articles", col.name) {
 				_, _ = s.db.Exec(fmt.Sprintf("ALTER TABLE articles ADD COLUMN %s %s", col.name, col.def))
@@ -90,7 +91,7 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	_, _ = s.db.Exec(`PRAGMA user_version = 4`)
+	_, _ = s.db.Exec(`PRAGMA user_version = 5`)
 	return nil
 }
 
@@ -287,8 +288,8 @@ func (s *Store) upsertArticle(ctx context.Context, editionID int64, a *model.Art
 	}
 	var id int64
 	err = s.db.QueryRowContext(ctx, `
-		INSERT INTO articles(edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO articles(edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt,image_source)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(edition_id,title) DO UPDATE SET
 			pageid=excluded.pageid, slug=excluded.slug, revision_id=excluded.revision_id,
 			revision_at=excluded.revision_at, source_url=excluded.source_url, html=excluded.html,
@@ -296,10 +297,11 @@ func (s *Store) upsertArticle(ctx context.Context, editionID int64, a *model.Art
 			rank=excluded.rank, views=excluded.views, fetched_at=excluded.fetched_at, active=1,
 			image=CASE WHEN excluded.image IS NULL THEN articles.image ELSE excluded.image END,
 			image_mime=CASE WHEN excluded.image IS NULL THEN articles.image_mime ELSE excluded.image_mime END,
-			image_alt=CASE WHEN excluded.image IS NULL THEN articles.image_alt ELSE excluded.image_alt END
+			image_alt=CASE WHEN excluded.image IS NULL THEN articles.image_alt ELSE excluded.image_alt END,
+			image_source=CASE WHEN excluded.image IS NULL THEN articles.image_source ELSE excluded.image_source END
 		RETURNING id`,
 		editionID, a.PageID, a.Title, a.Slug, a.RevisionID, a.RevisionAt, a.SourceURL,
-		htmlz, a.Text, a.Summary, a.WordCount, a.Rank, a.Views, a.FetchedAt, 1, nullableBytes(a.Image), a.ImageMIME, a.ImageAlt).Scan(&id)
+		htmlz, a.Text, a.Summary, a.WordCount, a.Rank, a.Views, a.FetchedAt, 1, nullableBytes(a.Image), a.ImageMIME, a.ImageAlt, a.ImageSource).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert article %q: %w", a.Title, err)
 	}
@@ -377,10 +379,10 @@ func (s *Store) ArticleTitles(ctx context.Context, editionID int64) ([]string, e
 	return out, rows.Err()
 }
 
-func (s *Store) SetArticleImageByTitle(ctx context.Context, editionID int64, title string, data []byte, mime, alt string) error {
+func (s *Store) SetArticleImageByTitle(ctx context.Context, editionID int64, title string, data []byte, mime, alt, source string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `UPDATE articles SET image=?, image_mime=?, image_alt=? WHERE edition_id=? AND title=? COLLATE NOCASE`, data, mime, alt, editionID, title)
+	_, err := s.db.ExecContext(ctx, `UPDATE articles SET image=?, image_mime=?, image_alt=?, image_source=? WHERE edition_id=? AND title=? COLLATE NOCASE`, data, mime, alt, source, editionID, title)
 	return err
 }
 
@@ -398,17 +400,17 @@ func (s *Store) HasArticleTitle(ctx context.Context, editionID int64, title stri
 }
 
 func (s *Store) GetArticleBySlug(ctx context.Context, slug string) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE slug=? ORDER BY edition_id DESC LIMIT 1`, slug)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt,image_source FROM articles WHERE slug=? ORDER BY edition_id DESC LIMIT 1`, slug)
 	return scanArticle(row)
 }
 
 func (s *Store) GetArticleByTitle(ctx context.Context, title string) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE title=? COLLATE NOCASE ORDER BY edition_id DESC, active DESC LIMIT 1`, title)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt,image_source FROM articles WHERE title=? COLLATE NOCASE ORDER BY edition_id DESC, active DESC LIMIT 1`, title)
 	return scanArticle(row)
 }
 
 func (s *Store) GetArticleByID(ctx context.Context, id int64) (model.Article, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt FROM articles WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id,edition_id,pageid,title,slug,revision_id,revision_at,source_url,html,text,summary,word_count,rank,views,fetched_at,active,image,image_mime,image_alt,image_source FROM articles WHERE id=?`, id)
 	return scanArticle(row)
 }
 
@@ -418,7 +420,7 @@ func scanArticle(row interface{ Scan(...any) error }) (model.Article, error) {
 	var active int
 	err := row.Scan(&a.ID, &a.EditionID, &a.PageID, &a.Title, &a.Slug, &a.RevisionID, &a.RevisionAt,
 		&a.SourceURL, &htmlz, &a.Text, &a.Summary, &a.WordCount, &a.Rank, &a.Views, &a.FetchedAt, &active,
-		&a.Image, &a.ImageMIME, &a.ImageAlt)
+		&a.Image, &a.ImageMIME, &a.ImageAlt, &a.ImageSource)
 	if err != nil {
 		return a, err
 	}
