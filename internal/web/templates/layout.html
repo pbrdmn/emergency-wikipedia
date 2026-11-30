@@ -1,0 +1,36 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Title}}{{.Title}} — {{end}}Emergency Wikipedia</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="/"><span class="brand-mark">W</span><span>Emergency Wikipedia</span></a>
+  <form class="topsearch" action="/search" method="get" role="search">
+    <input type="search" name="q" value="{{.Query}}" placeholder="Search the offline library…" aria-label="Search" autocomplete="off">
+    <button type="submit" aria-label="Search">Search</button>
+  </form>
+  <nav class="nav">
+    <a href="/bookmarks">Bookmarks</a>
+    <a href="/history">History</a>
+    <a href="/random">Random</a>
+    <a href="/about">About</a>
+    <button class="icon-btn" id="theme-toggle" type="button" title="Toggle theme">◐</button>
+  </nav>
+</header>
+<main id="content" class="page {{.PageClass}}">
+{{template "content" .}}
+</main>
+<footer class="footer">
+  <span>Offline copy of English Wikipedia. Text is available under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</span>
+  <span>{{if .Edition.Name}}Edition: {{.Edition.Name}} · {{.Edition.ArticleCount}} articles{{end}}</span>
+</footer>
+</body>
+</html>{{end}}

@@ -1,0 +1,741 @@
+package tui
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/library"
+	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+)
+
+type screen int
+
+const (
+	screenHome screen = iota
+	screenResults
+	screenArticle
+	screenBookmarks
+	screenHistory
+	screenLinks
+	screenHelp
+)
+
+type model struct {
+	lib *library.Library
+	ctx context.Context
+
+	w, h   int
+	screen screen
+	prev   screen
+
+	input    textinput.Model
+	viewport viewport.Model
+
+	stats     appmodel.Stats
+	results   []appmodel.SearchResult
+	selected  int
+	lastQuery string
+	article   library.ArticleView
+	markdown  string
+	links     []appmodel.Link
+	bookmarks []store.Bookmark
+	history   []store.HistoryEntry
+
+	status  string
+	err     error
+	loading bool
+}
+
+type statsMsg struct {
+	stats appmodel.Stats
+	err   error
+}
+type searchMsg struct {
+	results []appmodel.SearchResult
+	err     error
+}
+type articleMsg struct {
+	view     library.ArticleView
+	markdown string
+	links    []appmodel.Link
+	err      error
+}
+type bookmarksMsg struct {
+	items []store.Bookmark
+	err   error
+}
+type historyMsg struct {
+	items []store.HistoryEntry
+	err   error
+}
+type statusMsg string
+type errMsg struct{ err error }
+
+func Run(ctx context.Context, lib *library.Library) error {
+	ti := textinput.New()
+	ti.Placeholder = "Search the offline library…"
+	ti.CharLimit = 200
+	ti.Width = 60
+	ti.Focus()
+	m := model{lib: lib, ctx: ctx, input: ti, screen: screenHome, w: 100, h: 32}
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err := p.Run()
+	return err
+}
+
+func (m model) Init() tea.Cmd {
+	return m.loadStats()
+}
+
+func (m model) loadStats() tea.Cmd {
+	return func() tea.Msg {
+		st, err := m.lib.Stats(m.ctx)
+		return statsMsg{st, err}
+	}
+}
+
+func (m model) search(q string) tea.Cmd {
+	return func() tea.Msg {
+		res, err := m.lib.Search(m.ctx, q, 30, 0)
+		return searchMsg{res, err}
+	}
+}
+
+func (m model) openArticle(slug string, prev screen) tea.Cmd {
+	return func() tea.Msg {
+		v, err := m.lib.ViewBySlug(m.ctx, slug)
+		if err != nil {
+			return articleMsg{err: err}
+		}
+		_ = m.lib.RecordView(m.ctx, v.Article.ID)
+		md, err := m.lib.Markdown(m.ctx, v.Article.ID)
+		if err != nil {
+			md = v.Article.Text
+		}
+		links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
+		return articleMsg{view: v, markdown: md, links: links}
+	}
+}
+
+func (m model) loadBookmarks() tea.Cmd {
+	return func() tea.Msg {
+		items, err := m.lib.Bookmarks(m.ctx)
+		return bookmarksMsg{items, err}
+	}
+}
+
+func (m model) loadHistory() tea.Cmd {
+	return func() tea.Msg {
+		items, err := m.lib.History(m.ctx, 100)
+		return historyMsg{items, err}
+	}
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		m.input.Width = max(30, m.w-12)
+		m.viewport.Width = max(20, m.w-6)
+		m.viewport.Height = max(5, m.h-7)
+		m.renderArticle()
+		return m, nil
+	case statsMsg:
+		m.stats = msg.stats
+		m.err = msg.err
+		return m, nil
+	case searchMsg:
+		m.loading = false
+		m.results = msg.results
+		m.selected = 0
+		m.err = msg.err
+		return m, nil
+	case articleMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = msg.err.Error()
+			return m, nil
+		}
+		m.article = msg.view
+		m.markdown = msg.markdown
+		m.links = msg.links
+		m.screen = screenArticle
+		m.input.Blur()
+		m.renderArticle()
+		m.status = ""
+		return m, nil
+	case bookmarksMsg:
+		m.loading = false
+		m.bookmarks = msg.items
+		m.selected = 0
+		m.err = msg.err
+		return m, nil
+	case historyMsg:
+		m.loading = false
+		m.history = msg.items
+		m.selected = 0
+		m.err = msg.err
+		return m, nil
+	case statusMsg:
+		m.status = string(msg)
+		return m, nil
+	case errMsg:
+		m.err = msg.err
+		m.status = msg.err.Error()
+		return m, nil
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c":
+			return m, tea.Quit
+		}
+		switch m.screen {
+		case screenHome, screenResults:
+			return m.updateSearchScreen(msg)
+		case screenArticle:
+			return m.updateArticleScreen(msg)
+		case screenBookmarks, screenHistory:
+			return m.updateListScreen(msg)
+		case screenLinks:
+			return m.updateLinksScreen(msg)
+		case screenHelp:
+			if msg.String() == "q" || msg.String() == "esc" || msg.String() == "?" || msg.String() == "enter" {
+				m.screen = m.prev
+			}
+			return m, nil
+		}
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q":
+		if strings.TrimSpace(m.input.Value()) == "" {
+			if m.screen == screenHome {
+				return m, tea.Quit
+			}
+			m.screen = screenHome
+			return m, nil
+		}
+	case "enter":
+		q := strings.TrimSpace(m.input.Value())
+		if q == "" {
+			return m, nil
+		}
+		if m.screen == screenResults && q == m.lastQuery && len(m.results) > 0 {
+			return m.openSelectedArticle(screenResults)
+		}
+		m.lastQuery = q
+		m.loading = true
+		m.screen = screenResults
+		return m, m.search(q)
+	case "esc":
+		if m.screen == screenResults {
+			m.screen = screenHome
+			m.input.Focus()
+		}
+		return m, nil
+	case "up":
+		if m.screen == screenResults && len(m.results) > 0 {
+			m.selected--
+			if m.selected < 0 {
+				m.selected = len(m.results) - 1
+			}
+			return m, nil
+		}
+	case "down":
+		if m.screen == screenResults && len(m.results) > 0 {
+			m.selected++
+			if m.selected >= len(m.results) {
+				m.selected = 0
+			}
+			return m, nil
+		}
+	case "ctrl+b":
+		m.screen = screenBookmarks
+		m.loading = true
+		m.input.Blur()
+		return m, m.loadBookmarks()
+	case "ctrl+r":
+		m.loading = true
+		return m, func() tea.Msg {
+			v, err := m.lib.Random(m.ctx)
+			if err != nil {
+				return articleMsg{err: err}
+			}
+			_ = m.lib.RecordView(m.ctx, v.Article.ID)
+			md, _ := m.lib.Markdown(m.ctx, v.Article.ID)
+			links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
+			return articleMsg{view: v, markdown: md, links: links}
+		}
+	case "?":
+		if m.screen == screenHome && strings.TrimSpace(m.input.Value()) == "" {
+			m.prev = m.screen
+			m.screen = screenHelp
+			return m, nil
+		}
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "esc":
+		m.screen = m.prev
+		if m.screen == screenHome || m.screen == screenResults {
+			m.input.Focus()
+		}
+		return m, nil
+	case "b":
+		on, err := m.lib.ToggleBookmark(m.ctx, m.article.Article.ID)
+		if err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		m.article.Bookmarked = on
+		if on {
+			m.status = "Bookmarked"
+		} else {
+			m.status = "Bookmark removed"
+		}
+		return m, nil
+	case "c":
+		md, err := m.lib.Markdown(m.ctx, m.article.Article.ID)
+		if err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		if err := copyText(md); err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		m.status = "Article copied to clipboard"
+		return m, nil
+	case "e":
+		md, err := m.lib.Markdown(m.ctx, m.article.Article.ID)
+		if err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		name := m.article.Article.Slug + ".md"
+		if err := os.WriteFile(name, []byte(md), 0o644); err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		m.status = "Exported " + name
+		return m, nil
+	case "p":
+		data, _, err := m.lib.Export(m.ctx, m.article.Article.Slug, "print")
+		if err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		f, err := os.CreateTemp("", "wiki-print-*.html")
+		if err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		_, _ = f.Write(data)
+		_ = f.Close()
+		if err := openBrowser(f.Name()); err != nil {
+			return m, func() tea.Msg { return errMsg{err} }
+		}
+		m.status = "Opened print view"
+		return m, nil
+	case "o":
+		url := m.article.Article.SourceURL
+		if url != "" {
+			_ = openBrowser(url)
+			m.status = "Opened source in browser"
+		}
+		return m, nil
+	case "l":
+		m.prev = screenArticle
+		m.screen = screenLinks
+		m.selected = 0
+		return m, nil
+	case "r":
+		m.loading = true
+		return m, func() tea.Msg {
+			v, err := m.lib.Random(m.ctx)
+			if err != nil {
+				return articleMsg{err: err}
+			}
+			_ = m.lib.RecordView(m.ctx, v.Article.ID)
+			md, _ := m.lib.Markdown(m.ctx, v.Article.ID)
+			links, _ := m.lib.Store.OutgoingLinks(m.ctx, v.Article.ID)
+			return articleMsg{view: v, markdown: md, links: links}
+		}
+	case "g":
+		m.viewport.GotoTop()
+		return m, nil
+	case "G":
+		m.viewport.GotoBottom()
+		return m, nil
+	case "?":
+		m.prev = screenArticle
+		m.screen = screenHelp
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.viewport, cmd = m.viewport.Update(msg)
+	return m, cmd
+}
+
+func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := 0
+	if m.screen == screenBookmarks {
+		n = len(m.bookmarks)
+	} else {
+		n = len(m.history)
+	}
+	switch msg.String() {
+	case "q", "esc":
+		m.screen = screenHome
+		m.input.Focus()
+	case "up":
+		m.selected--
+		if m.selected < 0 {
+			m.selected = max(0, n-1)
+		}
+	case "down":
+		m.selected++
+		if m.selected >= n {
+			m.selected = 0
+		}
+	case "enter":
+		if n == 0 {
+			return m, nil
+		}
+		var slug string
+		if m.screen == screenBookmarks {
+			slug = m.bookmarks[m.selected].Slug
+		} else {
+			slug = m.history[m.selected].Slug
+		}
+		m.loading = true
+		return m, m.openArticle(slug, m.screen)
+	case "?":
+		m.prev = m.screen
+		m.screen = screenHelp
+	}
+	return m, nil
+}
+
+func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var internal []appmodel.Link
+	for _, l := range m.links {
+		if l.TargetID > 0 {
+			internal = append(internal, l)
+		}
+	}
+	switch msg.String() {
+	case "q", "esc", "l":
+		m.screen = screenArticle
+	case "up":
+		m.selected--
+		if m.selected < 0 {
+			m.selected = max(0, len(internal)-1)
+		}
+	case "down":
+		m.selected++
+		if len(internal) > 0 && m.selected >= len(internal) {
+			m.selected = 0
+		}
+	case "enter":
+		if len(internal) == 0 {
+			return m, nil
+		}
+		m.loading = true
+		return m, m.openArticle(internal[m.selected].TargetSlug, screenArticle)
+	}
+	return m, nil
+}
+
+func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
+	if len(m.results) == 0 {
+		return m, nil
+	}
+	m.loading = true
+	return m, m.openArticle(m.results[m.selected].Slug, prev)
+}
+
+func (m *model) renderArticle() {
+	if m.markdown == "" {
+		return
+	}
+	width := max(30, m.w-8)
+	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(width))
+	if err != nil {
+		return
+	}
+	out, err := r.Render(m.markdown)
+	if err != nil {
+		return
+	}
+	header := "\n  " + m.article.Article.Title + "\n"
+	m.viewport.SetContent(header + out)
+}
+
+func (m model) View() string {
+	var b strings.Builder
+	header := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("230")).
+		Background(lipgloss.Color("52")).
+		Padding(0, 1).
+		Render(" Emergency Wikipedia ")
+	if m.article.Article.Title != "" && m.screen != screenHome && m.screen != screenResults {
+		header += "  " + lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render(m.article.Article.Title)
+	}
+	b.WriteString(header)
+	b.WriteString("\n\n")
+
+	switch m.screen {
+	case screenHome:
+		b.WriteString(m.viewHome())
+	case screenResults:
+		b.WriteString(m.viewResults())
+	case screenArticle:
+		if m.loading {
+			b.WriteString("\n  Loading article…\n")
+		} else {
+			b.WriteString(m.viewport.View())
+			if m.article.Bookmarked {
+				b.WriteString("\n  " + lipgloss.NewStyle().Foreground(lipgloss.Color("220")).Render("★ bookmarked"))
+			}
+		}
+	case screenBookmarks:
+		b.WriteString(m.viewBookmarks())
+	case screenHistory:
+		b.WriteString(m.viewHistory())
+	case screenLinks:
+		b.WriteString(m.viewLinks())
+	case screenHelp:
+		b.WriteString(m.viewHelp())
+	}
+
+	if m.status != "" {
+		b.WriteString("\n " + lipgloss.NewStyle().Foreground(lipgloss.Color("114")).Render(m.status))
+	}
+	if m.err != nil && m.status == "" {
+		b.WriteString("\n " + lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render(m.err.Error()))
+	}
+	b.WriteString("\n\n " + lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(m.hints()))
+	return b.String()
+}
+
+func (m model) viewHome() string {
+	var b strings.Builder
+	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Render("Offline Wikipedia")
+	b.WriteString("  " + title + "\n")
+	if m.stats.Articles > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render(
+			fmt.Sprintf("  %d articles · %d words · %d links\n", m.stats.Articles, m.stats.Words, m.stats.Links)))
+	} else {
+		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render("  Library is empty. Run: wiki download --top 10000\n"))
+	}
+	b.WriteString("\n  " + m.input.View() + "\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
+		"\n  Type to search, then press enter. Ctrl+B bookmarks · Ctrl+R random · ? help\n"))
+	return b.String()
+}
+
+func (m model) viewResults() string {
+	if m.loading {
+		return "  Searching…\n"
+	}
+	if len(m.results) == 0 {
+		return "  No local matches. Try `wiki fetch \"query\"` from a shell.\n"
+	}
+	var b strings.Builder
+	if m.input.Focused() {
+		b.WriteString("  " + m.input.View() + "\n\n")
+	}
+	start, end := visibleWindow(len(m.results), m.selected, max(5, m.h-10))
+	for i := start; i < end; i++ {
+		r := m.results[i]
+		title := r.Title
+		if i == m.selected {
+			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > "+title) + "\n")
+		} else {
+			b.WriteString("   " + title + "\n")
+		}
+		snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "\x01", ""), "\x02", ""))
+		if snip != "" {
+			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Render("     "+truncate(snip, max(30, m.w-10))) + "\n")
+		}
+	}
+	return b.String()
+}
+
+func (m model) viewBookmarks() string {
+	if m.loading {
+		return "  Loading bookmarks…\n"
+	}
+	if len(m.bookmarks) == 0 {
+		return "  No bookmarks yet.\n"
+	}
+	var b strings.Builder
+	b.WriteString("  Bookmarks\n\n")
+	for i, item := range m.bookmarks {
+		line := "   " + item.Title
+		if i == m.selected {
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + item.Title)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+func (m model) viewHistory() string {
+	if m.loading {
+		return "  Loading history…\n"
+	}
+	if len(m.history) == 0 {
+		return "  Nothing in your reading history yet.\n"
+	}
+	var b strings.Builder
+	b.WriteString("  Recently read\n\n")
+	for i, item := range m.history {
+		line := "   " + item.Title
+		if i == m.selected {
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + item.Title)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+func (m model) viewLinks() string {
+	var internal []appmodel.Link
+	for _, l := range m.links {
+		if l.TargetID > 0 {
+			internal = append(internal, l)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("  Links in this article\n\n")
+	if len(internal) == 0 {
+		b.WriteString("  No internal links available.\n")
+		return b.String()
+	}
+	start, end := visibleWindow(len(internal), m.selected, max(5, m.h-9))
+	for i := start; i < end; i++ {
+		line := "   " + internal[i].TargetTitle
+		if i == m.selected {
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + internal[i].TargetTitle)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+func (m model) viewHelp() string {
+	return `  Keyboard shortcuts
+
+  /            focus search (home/results)
+  enter        search, or open selected result
+  ↑/↓, j/k     move selection or scroll
+  pgup/pgdown  scroll a page
+  b            toggle bookmark
+  c            copy article as Markdown
+  e            export article as Markdown
+  p            open print view
+  o            open source on Wikipedia
+  l            choose an internal link
+  r            random article
+  ?            this help
+  esc / q      back, or quit from home
+  ctrl+c       quit
+
+  Search is local. To add an article while online:
+    wiki fetch "article title"
+
+`
+}
+
+func (m model) hints() string {
+	switch m.screen {
+	case screenHome, screenResults:
+		return "enter search · ↑↓ select · ctrl+b bookmarks · ctrl+r random · ? help"
+	case screenArticle:
+		return "↑↓ scroll · l links · b bookmark · c copy · e export · p print · esc back · ? help"
+	case screenBookmarks, screenHistory:
+		return "enter open · ↑↓ select · esc back"
+	case screenLinks:
+		return "enter follow link · ↑↓ select · esc back"
+	default:
+		return "esc back · ctrl+c quit"
+	}
+}
+
+func visibleWindow(n, selected, size int) (int, int) {
+	if size <= 0 || size >= n {
+		return 0, n
+	}
+	start := selected - size/2
+	if start < 0 {
+		start = 0
+	}
+	if start+size > n {
+		start = n - size
+	}
+	return start, start + size
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:max(0, n-1)]) + "…"
+}
+
+func copyText(s string) error {
+	candidates := [][]string{
+		{"wl-copy"},
+		{"xclip", "-selection", "clipboard"},
+		{"xsel", "--clipboard", "--input"},
+		{"pbcopy"},
+	}
+	for _, c := range candidates {
+		if path, err := exec.LookPath(c[0]); err == nil {
+			cmd := exec.Command(path, c[1:]...)
+			cmd.Stdin = strings.NewReader(s)
+			if err := cmd.Run(); err == nil {
+				return nil
+			}
+		}
+	}
+	// OSC 52 fallback. Writing to /dev/tty avoids corrupting the Bubble Tea screen.
+	if f, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+		defer f.Close()
+		enc := base64.StdEncoding.EncodeToString([]byte(s))
+		_, err = fmt.Fprintf(f, "\x1b]52;c;%s\x07", enc)
+		return err
+	}
+	return fmt.Errorf("no clipboard tool found (install wl-copy or xclip)")
+}
+
+func openBrowser(target string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	return cmd.Start()
+}

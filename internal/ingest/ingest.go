@@ -1,0 +1,299 @@
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/render"
+	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+	"github.com/pbrdmn/emergency-wikipedia/internal/wikiapi"
+)
+
+type Options struct {
+	Top       int
+	Months    int
+	Jobs      int
+	Edition   string
+	Lang      string
+	UserAgent string
+	Refresh   bool
+	Progress  func(done, total int, title string)
+}
+
+type Ingester struct {
+	Store  *store.Store
+	Client *wikiapi.Client
+}
+
+func New(st *store.Store, ua, lang string) *Ingester {
+	return &Ingester{Store: st, Client: wikiapi.New(ua, lang)}
+}
+
+func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, error) {
+	if opts.Top <= 0 {
+		opts.Top = 10000
+	}
+	if opts.Months <= 0 {
+		opts.Months = 60
+	}
+	if opts.Jobs <= 0 {
+		opts.Jobs = 4
+	}
+	if opts.Edition == "" {
+		opts.Edition = "default"
+	}
+	if opts.Lang == "" {
+		opts.Lang = "en"
+	}
+	params := fmt.Sprintf(`{"top":%d,"months":%d,"ranking":"pageviews"}`, opts.Top, opts.Months)
+	ed, err := in.Store.GetOrCreateEdition(ctx, opts.Edition, opts.Lang, "api", "", params)
+	if err != nil {
+		return ed, err
+	}
+	if err := in.Store.SetEditionStatus(ctx, ed.ID, "building"); err != nil {
+		return ed, err
+	}
+
+	candidates, err := in.Client.TopCandidates(ctx, opts.Months)
+	if err != nil {
+		return ed, err
+	}
+	if len(candidates) < opts.Top && opts.Months < 132 {
+		if more, err := in.Client.TopCandidates(ctx, 132); err == nil && len(more) > len(candidates) {
+			candidates = more
+		}
+	}
+	if len(candidates) == 0 {
+		return ed, fmt.Errorf("no pageview candidates returned")
+	}
+	pages, err := in.Client.ResolveTitles(ctx, candidates)
+	if err != nil {
+		return ed, err
+	}
+	if len(pages) == 0 {
+		return ed, fmt.Errorf("no main-namespace articles resolved")
+	}
+	sort.SliceStable(pages, func(i, j int) bool {
+		if pages[i].Views == pages[j].Views {
+			return pages[i].Title < pages[j].Title
+		}
+		return pages[i].Views > pages[j].Views
+	})
+	if len(pages) > opts.Top {
+		pages = pages[:opts.Top]
+	}
+
+	slugs := assignSlugs(pages)
+	resolver := func(title string) (string, bool) {
+		s, ok := slugs[strings.ToLower(title)]
+		return s, ok
+	}
+
+	var done atomic.Int64
+	total := len(pages)
+	if opts.Progress != nil {
+		opts.Progress(0, total, "")
+	}
+	type job struct {
+		page wikiapi.Page
+		rank int
+	}
+	jobs := make(chan job)
+	var wg sync.WaitGroup
+	var firstErr error
+	var errMu sync.Mutex
+	worker := func() {
+		defer wg.Done()
+		for j := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			p := j.page
+			if !opts.Refresh {
+				if exists, _ := in.Store.HasArticleTitle(ctx, ed.ID, p.Title); exists {
+					n := done.Add(1)
+					if opts.Progress != nil {
+						opts.Progress(int(n), total, p.Title+" (cached)")
+					}
+					continue
+				}
+			}
+			parsed, err := in.Client.Parse(ctx, p.Title)
+			if err == nil {
+				base, _ := url.Parse("https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(p.Title, " ", "_")))
+				res, cerr := render.Clean(parsed.HTML, parsed.Title, base, resolver)
+				if cerr != nil {
+					err = cerr
+				} else {
+					title := parsed.Title
+					if title == "" {
+						title = p.Title
+					}
+					a := &model.Article{
+						EditionID: ed.ID, PageID: parsed.PageID, Title: title,
+						Slug: slugs[strings.ToLower(title)], RevisionID: parsed.RevisionID,
+						SourceURL: "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(title, " ", "_")),
+						HTML:      res.HTML, Text: res.Text, Summary: res.Summary,
+						WordCount: res.WordCount, Rank: j.rank, Views: p.Views,
+						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+					}
+					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
+				}
+			}
+			if err != nil {
+				_ = in.Store.SetIngestState(ctx, ed.ID, p.Title, "error", err.Error())
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			} else {
+				_ = in.Store.SetIngestState(ctx, ed.ID, p.Title, "done", "")
+			}
+			n := done.Add(1)
+			if opts.Progress != nil {
+				opts.Progress(int(n), total, p.Title)
+			}
+		}
+	}
+	wg.Add(opts.Jobs)
+	for i := 0; i < opts.Jobs; i++ {
+		go worker()
+	}
+	for i, p := range pages {
+		select {
+		case <-ctx.Done():
+			break
+		case jobs <- job{page: p, rank: i + 1}:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	if _, err := in.Store.ResolveLinks(ctx, ed.ID); err != nil {
+		return ed, err
+	}
+	_ = in.Store.RefreshEditionCounts(ctx, ed.ID)
+	if ctx.Err() != nil {
+		_ = in.Store.SetEditionStatus(ctx, ed.ID, "partial")
+		return ed, ctx.Err()
+	}
+	if done.Load() == 0 {
+		_ = in.Store.SetEditionStatus(ctx, ed.ID, "failed")
+		if firstErr != nil {
+			return ed, firstErr
+		}
+		return ed, fmt.Errorf("no articles downloaded")
+	}
+	if err := in.Store.SetEditionStatus(ctx, ed.ID, "ready"); err != nil {
+		return ed, err
+	}
+	_ = in.Store.Optimize(ctx)
+	ed, err = in.Store.EditionByName(ctx, opts.Edition)
+	return ed, err
+}
+
+func assignSlugs(pages []wikiapi.Page) map[string]string {
+	used := make(map[string]string)
+	out := make(map[string]string, len(pages))
+	for _, p := range pages {
+		slug := store.Slugify(p.Title)
+		if other, ok := used[slug]; ok && !strings.EqualFold(other, p.Title) {
+			slug = fmt.Sprintf("%s-%d", slug, p.PageID)
+		}
+		used[slug] = p.Title
+		out[strings.ToLower(p.Title)] = slug
+	}
+	return out
+}
+
+func (in *Ingester) DefaultEdition(ctx context.Context) (model.Edition, error) {
+	ed, err := in.Store.LatestEdition(ctx)
+	if err == nil {
+		return ed, nil
+	}
+	return in.Store.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+}
+
+func (in *Ingester) SearchRemote(ctx context.Context, term string, limit int, refresh, offline bool) ([]model.SearchCandidate, error) {
+	if !refresh {
+		if js, _, err := in.Store.LoadRemoteSearch(ctx, term); err == nil {
+			var cached []model.SearchCandidate
+			if jsonUnmarshal(js, &cached) == nil && len(cached) > 0 {
+				return cached, nil
+			}
+		}
+	}
+	if offline {
+		return nil, fmt.Errorf("no cached search results for %q", term)
+	}
+	res, err := in.Client.Search(ctx, term, limit)
+	if err != nil {
+		return nil, err
+	}
+	if js, err := jsonMarshal(res); err == nil {
+		_ = in.Store.SaveRemoteSearch(ctx, term, js)
+	}
+	return res, nil
+}
+
+func (in *Ingester) FetchTitle(ctx context.Context, title string, rank int) (model.Article, error) {
+	ed, err := in.DefaultEdition(ctx)
+	if err != nil {
+		return model.Article{}, err
+	}
+	known, err := in.Store.KnownTitleSlugs(ctx, ed.ID)
+	if err != nil {
+		return model.Article{}, err
+	}
+	parsed, err := in.Client.Parse(ctx, title)
+	if err != nil {
+		return model.Article{}, err
+	}
+	if parsed.Title == "" {
+		parsed.Title = title
+	}
+	if _, ok := known[strings.ToLower(parsed.Title)]; !ok {
+		known[strings.ToLower(parsed.Title)] = store.Slugify(parsed.Title)
+	}
+	resolver := func(t string) (string, bool) {
+		s, ok := known[strings.ToLower(t)]
+		return s, ok
+	}
+	base, _ := url.Parse("https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(parsed.Title, " ", "_")))
+	res, err := render.Clean(parsed.HTML, parsed.Title, base, resolver)
+	if err != nil {
+		return model.Article{}, err
+	}
+	a := &model.Article{
+		EditionID: ed.ID, PageID: parsed.PageID, Title: parsed.Title,
+		Slug: store.Slugify(parsed.Title), RevisionID: parsed.RevisionID,
+		SourceURL: "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(parsed.Title, " ", "_")),
+		HTML:      res.HTML, Text: res.Text, Summary: res.Summary, WordCount: res.WordCount,
+		Rank: rank, FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+	}
+	if _, err := in.Store.UpsertArticle(ctx, ed.ID, a, res.Links); err != nil {
+		return model.Article{}, err
+	}
+	_, _ = in.Store.ResolveLinks(ctx, ed.ID)
+	_ = in.Store.RefreshEditionCounts(ctx, ed.ID)
+	return in.Store.GetArticleByTitle(ctx, parsed.Title)
+}
+
+func jsonMarshal(v any) (string, error) {
+	b, err := json.Marshal(v)
+	return string(b), err
+}
+
+func jsonUnmarshal(s string, v any) error { return json.Unmarshal([]byte(s), v) }

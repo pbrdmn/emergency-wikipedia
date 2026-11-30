@@ -1,0 +1,17 @@
+{{define "content"}}
+<section>
+  <div class="section-head"><h1>Bookmarks</h1><span class="muted">{{len .Bookmarks}} saved</span></div>
+  {{if .Bookmarks}}
+  <ol class="results">
+    {{range .Bookmarks}}
+    <li>
+      <div class="result-title"><a href="/wiki/{{.Slug}}">{{.Title}}</a></div>
+      <div class="result-meta">Saved {{.CreatedAt}} · {{.WordCount}} words</div>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <div class="empty-state"><h2>No bookmarks yet</h2><p>Open an article and press “Bookmark”.</p></div>
+  {{end}}
+</section>
+{{end}}

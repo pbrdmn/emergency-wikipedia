@@ -1,0 +1,17 @@
+{{define "content"}}
+<section>
+  <div class="section-head"><h1>Reading history</h1><span class="muted">{{len .History}} recent</span></div>
+  {{if .History}}
+  <ol class="results">
+    {{range .History}}
+    <li>
+      <div class="result-title"><a href="/wiki/{{.Slug}}">{{.Title}}</a></div>
+      <div class="result-meta">{{.LastViewedAt}} · viewed {{.ViewCount}}× · {{.WordCount}} words</div>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <div class="empty-state"><h2>Nothing here yet</h2><p>Articles you read will show up in your history.</p></div>
+  {{end}}
+</section>
+{{end}}

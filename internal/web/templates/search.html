@@ -1,0 +1,43 @@
+{{define "content"}}
+<section class="search-page">
+  <div class="section-head">
+    <h1>{{if .Query}}Results for “{{.Query}}”{{else}}Search{{end}}</h1>
+    {{if .Query}}<span class="muted">{{len .Results}} matches</span>{{end}}
+  </div>
+  <form class="inline-search" action="/search" method="get"
+        hx-get="/search" hx-target="#results" hx-push-url="true"
+        hx-trigger="input changed delay:250ms from:input, search from:input">
+    <input type="search" name="q" value="{{.Query}}" placeholder="Search titles and article text…" autofocus aria-label="Search">
+  </form>
+  <div id="results">
+    {{template "search_results" .}}
+  </div>
+</section>
+{{end}}
+
+{{define "search_results"}}
+{{if .Query}}
+  {{if .Results}}
+  <ol class="results">
+    {{range .Results}}
+    <li>
+      <div class="result-title"><a href="/wiki/{{.Slug}}">{{.Title}}</a></div>
+      <p class="snippet">{{markSnippet .Snippet}}</p>
+      <div class="result-meta">{{.WordCount}} words</div>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <div class="empty-state">
+    <h2>No local matches</h2>
+    <p>Try a different phrase, or fetch a matching article from Wikipedia:</p>
+    <pre><code>wiki fetch "{{.Query}}"</code></pre>
+  </div>
+  {{end}}
+{{else}}
+<div class="empty-state">
+  <h2>Search the offline library</h2>
+  <p>Full-text search covers article titles and body text.</p>
+</div>
+{{end}}
+{{end}}

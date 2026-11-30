@@ -1,0 +1,5 @@
+{{define "bookmark_button"}}
+<button id="bookmark-btn" class="action-btn {{if .Bookmarked}}active{{end}}"
+        hx-post="/bookmarks/{{.Article.ID}}" hx-target="#bookmark-btn" hx-swap="outerHTML"
+        title="Bookmark this article">{{if .Bookmarked}}★ Bookmarked{{else}}☆ Bookmark{{end}}</button>
+{{end}}

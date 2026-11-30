@@ -1,0 +1,12 @@
+{{define "content"}}
+<section class="empty-state">
+  <p class="eyebrow">Not in this edition</p>
+  <h1>{{.Title}}</h1>
+  <p>This article is not part of the current offline library. It may still be linked from other articles.</p>
+  <div class="button-row">
+    <a class="action-btn" href="{{wikiURL .Title}}" target="_blank" rel="noopener">Open on Wikipedia</a>
+    <a class="action-btn" href="/search?q={{urlquery .Title}}">Search locally</a>
+  </div>
+  <p class="muted">To add it while online, run <code>wiki fetch "{{.Title}}"</code>.</p>
+</section>
+{{end}}

@@ -1,0 +1,27 @@
+{{define "content"}}
+<section class="prose-page">
+  <h1>About this library</h1>
+  <p><strong>Emergency Wikipedia</strong> is a local-first reader for a curated offline copy of English Wikipedia.</p>
+  <dl class="stats-grid">
+    <div><dt>Articles</dt><dd>{{.Stats.Articles}}</dd></div>
+    <div><dt>Words</dt><dd>{{.Stats.Words}}</dd></div>
+    <div><dt>Internal links</dt><dd>{{.Stats.Links}}</dd></div>
+    <div><dt>Resolved links</dt><dd>{{.Stats.Resolved}}</dd></div>
+    <div><dt>Database</dt><dd>{{humanBytes .Stats.DBBytes}}</dd></div>
+    <div><dt>Edition</dt><dd>{{.Edition.Name}}</dd></div>
+  </dl>
+  <h2>Edition details</h2>
+  <p>Source: {{.Edition.Source}}{{if .Edition.SourceRef}} · {{.Edition.SourceRef}}{{end}}</p>
+  {{if .Edition.SnapshotAt}}<p>Snapshot: {{.Edition.SnapshotAt}}</p>{{end}}
+  <p>Status: {{.Edition.Status}}</p>
+  <h2>Licensing</h2>
+  <p>Wikipedia article text is available under the <a href="https://creativecommons.org/licenses/by-sa/4.0/">Creative Commons Attribution-ShareAlike 4.0 License</a>. Each article page and export links back to its source revision.</p>
+  <p>Pageview ranking data is published by the Wikimedia Foundation under CC0.</p>
+  <h2>Commands</h2>
+  <pre><code>wiki download --top 10000
+wiki fetch "article title"
+wiki zim import file.zim
+wiki tui
+wiki serve</code></pre>
+</section>
+{{end}}

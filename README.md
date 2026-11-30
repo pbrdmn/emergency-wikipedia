@@ -1,2 +1,219 @@
-# emergency-wikipedia
-# emergency-wikipedia
+# Emergency Wikipedia
+
+A local-first offline reader for a popular subset of English Wikipedia.
+
+`wiki` builds a SQLite library from Wikimedia pageview rankings, or imports a
+ready-made Kiwix ZIM archive, then gives you a terminal UI and a browser UI for
+searching, reading, following links, copying, exporting, printing, bookmarking
+and keeping a reading history. Everything works without a network once the
+library has been built.
+
+```bash
+# Build a 10,000-article offline edition
+wiki download --top 10000
+
+# Or import a Kiwix pack
+wiki zim download top100
+wiki zim import ~/.local/share/emergency-wikipedia/wikipedia_en_100_full_*.zim
+
+# Read
+wiki              # terminal UI
+wiki serve         # web UI at http://127.0.0.1:8080
+```
+
+## Features
+
+- **Full-text search** over titles and article text using SQLite FTS5.
+- **Article reader** with table of contents, infoboxes, tables, math, references,
+  backlinks and missing-article placeholders.
+- **Terminal UI** with search, reading, link picker, bookmarks, history, copy,
+  Markdown export and print view.
+- **Web UI** with HTMX search, responsive layout, dark/light themes, bookmarking,
+  copy and export buttons.
+- **Offline-first**: no CDN, no remote assets, no background network access while
+  reading.
+- **On-demand fetch**: while online, `wiki fetch "term"` searches Wikipedia,
+  caches the result list, and adds the selected article to the local library.
+- **Kiwix import**: read the same kind of ZIM archives used by Kiwix, with a small
+  built-in Go ZIM reader.
+- **Resumable downloads and updates**: page and ZIM downloads can be interrupted
+  and retried.
+- **Attribution built in**: every article carries its source URL, revision and
+  CC BY-SA 4.0 attribution.
+
+## Install
+
+Requirements: Go 1.26+.
+
+```bash
+git clone https://github.com/pbrdmn/emergency-wikipedia.git
+cd emergency-wikipedia
+make build
+sudo install -m 0755 wiki /usr/local/bin/wiki
+```
+
+Or:
+
+```bash
+go install github.com/pbrdmn/emergency-wikipedia/cmd/wiki@latest
+```
+
+The installed executable is named **`wiki`**.
+
+## Commands
+
+### Build a library
+
+```bash
+wiki download --top 10000 --months 60 --jobs 4
+```
+
+The default source is the Wikimedia pageview API. The tool unions monthly
+top-1000 rankings, filters utility namespaces and redirects, resolves canonical
+article titles, fetches parsed article HTML, and stores normalized text, HTML,
+links and search data in SQLite.
+
+Useful flags:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--top` | `10000` | Maximum number of articles |
+| `--months` | `60` | Months of pageview data to rank |
+| `--jobs` | `4` | Parallel article fetches |
+| `--refresh` | `false` | Re-fetch articles already in the library |
+| `--edition` | `default` | Edition name in the database |
+| `--db` | XDG data path | Database path |
+
+The build is resumable: if interrupted, run the same command again.
+
+### Read
+
+```bash
+wiki                      # TUI
+wiki serve                # web UI
+wiki serve --addr 0.0.0.0:8080 --open=false
+wiki tui
+```
+
+### Search, read and copy
+
+```bash
+wiki search "antibiotic resistance"
+wiki search "black hole" --json
+wiki show "Black hole"
+wiki show "Black hole" --format md
+wiki copy "Black hole" --format md > black-hole.md
+wiki random
+```
+
+`wiki search` is local and offline. `wiki fetch` is online acquisition:
+
+```bash
+wiki fetch "black hole"
+wiki fetch "black hole" --first --no-show
+wiki fetch "black hole" --offline
+wiki fetch "black hole" --refresh
+```
+
+The selected article is normalized, indexed, linked, and stored in the same
+edition. Search result lists are cached in SQLite for offline reuse.
+
+### Export and print
+
+```bash
+wiki export "Black hole" --format html --out black-hole.html
+wiki export "Black hole" --format md
+wiki print "Black hole"
+```
+
+The print command writes a print-optimized HTML file and opens the default
+browser. Use the browser's print dialog for PDF or paper output.
+
+### Bookmarks and history
+
+```bash
+wiki bookmark add "Black hole"
+wiki bookmark list
+wiki bookmark remove "Black hole"
+wiki history
+```
+
+### Kiwix ZIM
+
+```bash
+wiki zim list
+wiki zim download top100
+wiki zim import wikipedia_en_100_full_2026-11.zim
+wiki zim download best --dest /tmp/zim
+```
+
+The importer supports current ZIM v6 archives with zstd, xz, bzip2 or zlib
+clusters and both old and new namespace schemes. It extracts text HTML only; media
+is ignored in text-only editions.
+
+### Health and statistics
+
+```bash
+wiki stats
+wiki doctor
+```
+
+## Storage
+
+By default, data lives in:
+
+```text
+$XDG_DATA_HOME/emergency-wikipedia/
+```
+
+or `~/.local/share/emergency-wikipedia/` when `XDG_DATA_HOME` is unset. Set
+`EW_DATA_DIR` or pass `--db` to use another location.
+
+An edition is one SQLite database containing article text/HTML, the FTS5 index,
+the link graph, bookmarks, history and ingestion state. Stored article HTML is
+zstd-compressed. A 10,000-article text-only library is typically around 1–3 GB.
+
+## Architecture
+
+```text
+Wikimedia pageview + parse API ─┐
+                                ├─> normalization ─> SQLite + FTS5
+Kiwix ZIM download + reader ────┘                         │
+                                                          ├─ CLI
+                                                          ├─ Bubble Tea TUI
+                                                          └─ net/http + HTMX web UI
+```
+
+Key packages:
+
+- `internal/wikiapi` — pageview ranking, title resolution and parsed article HTML.
+- `internal/render` — HTML cleanup, link rewriting, text/TOC extraction.
+- `internal/ingest` — resumable API downloads and on-demand fetches.
+- `internal/zim` — ZIM download, reader and importer.
+- `internal/store` — SQLite schema, FTS and link graph.
+- `internal/library` — shared reading/search/export service.
+- `internal/web` — server-rendered HTMX UI.
+- `internal/tui` — Bubble Tea terminal UI.
+
+## Development
+
+```bash
+make test
+make vet
+make build
+```
+
+The tests use httptest and temporary SQLite databases; they do not require
+network access. The ZIM importer was validated against a current Kiwix Wikipedia
+archive.
+
+## Licensing
+
+The tool is MIT licensed.
+
+Wikipedia article text is available under the
+[Creative Commons Attribution-ShareAlike 4.0 License](https://creativecommons.org/licenses/by-sa/4.0/).
+Every article page and export includes a source link and revision attribution.
+Pageview ranking data is published by the Wikimedia Foundation under CC0.
+
+This project is not affiliated with the Wikimedia Foundation or Kiwix.

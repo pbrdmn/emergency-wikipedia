@@ -1,0 +1,107 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/search"
+)
+
+func TestStoreLifecycle(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "lib.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, err := st.GetOrCreateEdition(ctx, "test", "en", "api", "", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := &model.Article{
+		EditionID: ed.ID, PageID: 2, Title: "Target Article", Slug: "target-article",
+		HTML: `<div class="mw-parser-output"><p>Target body text.</p></div>`,
+		Text: "Target body text.", Summary: "Target body text.", WordCount: 3,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+	}
+	if _, err := st.UpsertArticle(ctx, ed.ID, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	source := &model.Article{
+		EditionID: ed.ID, PageID: 1, Title: "Black Hole", Slug: "black-hole",
+		HTML:    `<div class="mw-parser-output"><p>Black hole links to <a href="/wiki/target-article">target</a>.</p></div>`,
+		Text:    "Black hole links to target article. Event horizon and gravity.",
+		Summary: "Black hole links to target.", WordCount: 8,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
+	}
+	links := []model.Link{{TargetTitle: "Target Article", Anchor: "target", Ordinal: 0}}
+	id, err := st.UpsertArticle(ctx, ed.ID, source, links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == 0 {
+		t.Fatal("no article id")
+	}
+	if _, err := st.ResolveLinks(ctx, ed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.GetArticleBySlug(ctx, "black-hole")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Black Hole" || got.HTML == "" {
+		t.Fatalf("unexpected article: %#v", got)
+	}
+
+	res, err := st.Search(ctx, ed.ID, search.Query("event horizon"), 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Title != "Black Hole" {
+		t.Fatalf("unexpected search results: %#v", res)
+	}
+
+	back, err := st.Backlinks(ctx, target.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back) != 1 || back[0].Title != "Black Hole" {
+		t.Fatalf("unexpected backlinks: %#v", back)
+	}
+
+	on, err := st.ToggleBookmark(ctx, id)
+	if err != nil || !on {
+		t.Fatalf("bookmark toggle: %v %v", on, err)
+	}
+	if err := st.RecordView(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	hist, err := st.History(ctx, 10)
+	if err != nil || len(hist) != 1 {
+		t.Fatalf("history: %#v %v", hist, err)
+	}
+	stats, err := st.Stats(ctx, ed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Articles != 2 || stats.Bookmarks != 1 || stats.Links == 0 {
+		t.Fatalf("unexpected stats: %#v", stats)
+	}
+	if err := st.Integrity(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSlugify(t *testing.T) {
+	if got := Slugify("The Quick Brown Fox!"); got != "the-quick-brown-fox" {
+		t.Fatalf("got %q", got)
+	}
+	if got := Slugify("C++"); got != "c" {
+		t.Fatalf("got %q", got)
+	}
+}

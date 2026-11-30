@@ -1,0 +1,791 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/config"
+	"github.com/pbrdmn/emergency-wikipedia/internal/ingest"
+	"github.com/pbrdmn/emergency-wikipedia/internal/library"
+	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+	"github.com/pbrdmn/emergency-wikipedia/internal/tui"
+	"github.com/pbrdmn/emergency-wikipedia/internal/web"
+	"github.com/pbrdmn/emergency-wikipedia/internal/zim"
+)
+
+var Version = "0.1.0"
+
+type app struct {
+	cfg config.Config
+	st  *store.Store
+	lib *library.Library
+}
+
+func Execute() error {
+	root := newRoot()
+	return root.Execute()
+}
+
+func newRoot() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "wiki",
+		Short:         "Offline Wikipedia for emergencies",
+		Long:          "wiki builds, searches, reads and serves a local-first offline edition of English Wikipedia.",
+		Version:       Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !term.IsTerminal(int(os.Stdout.Fd())) {
+				return cmd.Help()
+			}
+			return runTUI(cmd)
+		},
+	}
+	root.PersistentFlags().String("db", "", "path to the library database")
+	root.PersistentFlags().Bool("verbose", false, "verbose output")
+
+	root.SetVersionTemplate(`{{.Name}} {{.Version}}
+`)
+	root.AddCommand(
+		newDownloadCmd(),
+		newFetchCmd(),
+		newSearchCmd(),
+		newShowCmd(),
+		newCopyCmd(),
+		newExportCmd(),
+		newPrintCmd(),
+		newBookmarkCmd(),
+		newHistoryCmd(),
+		newRandomCmd(),
+		newServeCmd(),
+		newTUICmd(),
+		newStatsCmd(),
+		newDoctorCmd(),
+		newZimCmd(),
+	)
+	return root
+}
+
+func (a *app) close() {
+	if a.st != nil {
+		_ = a.st.Close()
+	}
+}
+
+func load(cmd *cobra.Command) (*app, error) {
+	cfg, err := config.Default()
+	if err != nil {
+		return nil, err
+	}
+	if db, _ := cmd.Flags().GetString("db"); db != "" {
+		cfg.DBPath = db
+	}
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	a := &app{cfg: cfg, st: st, lib: library.New(st, cfg.Lang)}
+	return a, nil
+}
+
+func newDownloadCmd() *cobra.Command {
+	var top, months, jobs int
+	var edition string
+	var refresh bool
+	cmd := &cobra.Command{
+		Use:   "download",
+		Short: "Build an offline edition from Wikimedia pageview rankings",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if top <= 0 {
+				return fmt.Errorf("--top must be positive")
+			}
+			fmt.Fprintf(os.Stderr, "Selecting up to %d popular articles (%d months of pageviews)…\n", top, months)
+			pp := &progressPrinter{}
+			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Progress: pp.update})
+			pp.finish()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Edition %q is ready: %d articles, %d links.\n", ed.Name, ed.ArticleCount, statsLinks(ctx, a))
+			fmt.Printf("Try: wiki tui   or   wiki serve\n")
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&top, "top", 10000, "number of popular articles to store")
+	cmd.Flags().IntVar(&months, "months", 60, "months of pageview history to rank")
+	cmd.Flags().IntVar(&jobs, "jobs", 4, "parallel downloads")
+	cmd.Flags().StringVar(&edition, "edition", "default", "edition name")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch articles already in the library")
+	return cmd
+}
+
+func newFetchCmd() *cobra.Command {
+	var first, refresh, offline, noShow bool
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "fetch \"term\"",
+		Short: "Search Wikipedia online and cache an article locally",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			termText := strings.TrimSpace(args[0])
+			if !refresh {
+				if v, err := a.lib.ViewByTitle(ctx, termText); err == nil {
+					if noShow {
+						fmt.Printf("Already cached: %s\n", v.Article.Title)
+						return nil
+					}
+					return showView(a.lib, v, "text")
+				}
+			}
+			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
+			results, err := ing.SearchRemote(ctx, termText, limit, refresh, offline)
+			if err != nil {
+				return err
+			}
+			if len(results) == 0 {
+				return fmt.Errorf("no Wikipedia results for %q", termText)
+			}
+			choice := 0
+			if !first && term.IsTerminal(int(os.Stdin.Fd())) && len(results) > 1 {
+				fmt.Printf("Matches for %q:\n", termText)
+				for i, r := range results {
+					fmt.Printf("  %2d. %s\n", i+1, r.Title)
+				}
+				fmt.Printf("Choose 1-%d [1]: ", len(results))
+				line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				if n, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && n >= 1 && n <= len(results) {
+					choice = n - 1
+				}
+			}
+			picked := results[choice]
+			a2, err := ing.FetchTitle(ctx, picked.Title, 0)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "Cached %q (%d words).\n", a2.Title, a2.WordCount)
+			if noShow {
+				return nil
+			}
+			v, err := a.lib.ViewBySlug(ctx, a2.Slug)
+			if err != nil {
+				return err
+			}
+			_ = a.lib.RecordView(ctx, v.Article.ID)
+			return showView(a.lib, v, "text")
+		},
+	}
+	cmd.Flags().BoolVar(&first, "first", false, "cache the top result without prompting")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "ignore cached search results")
+	cmd.Flags().BoolVar(&offline, "offline", false, "use only cached search results")
+	cmd.Flags().BoolVar(&noShow, "no-show", false, "cache without printing the article")
+	cmd.Flags().IntVar(&limit, "limit", 10, "number of remote search results")
+	return cmd
+}
+
+func newSearchCmd() *cobra.Command {
+	var limit int
+	var asJSON bool
+	var offset int
+	cmd := &cobra.Command{
+		Use:   "search QUERY",
+		Short: "Search the local offline library",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			q := strings.Join(args, " ")
+			res, err := a.lib.Search(context.Background(), q, limit, offset)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(res)
+			}
+			if len(res) == 0 {
+				fmt.Printf("No local results for %q.\nTry: wiki fetch %q\n", q, q)
+				return nil
+			}
+			for i, r := range res {
+				snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "\x01", ""), "\x02", ""))
+				fmt.Printf("%2d. %s\n    %s\n    /wiki/%s\n", i+1+offset, r.Title, snip, r.Slug)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", 20, "maximum results")
+	cmd.Flags().IntVar(&offset, "offset", 0, "result offset")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	return cmd
+}
+
+func newShowCmd() *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "show TITLE",
+		Short: "Print an article from the offline library",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			title := strings.Join(args, " ")
+			v, err := a.lib.ViewByTitle(context.Background(), title)
+			if err != nil {
+				if v, err = a.lib.ViewBySlug(context.Background(), title); err != nil {
+					return fmt.Errorf("article %q not found; try `wiki search` or `wiki fetch`", title)
+				}
+			}
+			if format == "text" || format == "txt" || format == "" {
+				_ = a.lib.RecordView(context.Background(), v.Article.ID)
+			}
+			return showView(a.lib, v, format)
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", "text", "text, markdown or html")
+	return cmd
+}
+
+func newCopyCmd() *cobra.Command {
+	var format string
+	cmd := &cobra.Command{
+		Use:   "copy TITLE",
+		Short: "Copy an article to stdout",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			title := strings.Join(args, " ")
+			v, err := a.lib.ViewByTitle(context.Background(), title)
+			if err != nil {
+				if v, err = a.lib.ViewBySlug(context.Background(), title); err != nil {
+					return err
+				}
+			}
+			switch strings.ToLower(format) {
+			case "url":
+				fmt.Printf("https://en.wikipedia.org/wiki/%s\n", strings.ReplaceAll(v.Article.Title, " ", "_"))
+			case "md", "markdown":
+				md, err := a.lib.Markdown(context.Background(), v.Article.ID)
+				if err != nil {
+					return err
+				}
+				fmt.Print(md)
+			case "html":
+				fmt.Print(v.Article.HTML)
+			default:
+				fmt.Print(v.Article.Text)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", "text", "text, md, html or url")
+	return cmd
+}
+
+func newExportCmd() *cobra.Command {
+	var format, out string
+	cmd := &cobra.Command{
+		Use:   "export TITLE",
+		Short: "Export an article as HTML, Markdown or plain text",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			title := strings.Join(args, " ")
+			data, ext, err := a.lib.ExportTitle(context.Background(), title, format)
+			if err != nil {
+				return err
+			}
+			if out == "" || out == "-" {
+				_, err = os.Stdout.Write(data)
+				return err
+			}
+			if !strings.Contains(filepath.Base(out), ".") {
+				out += "." + ext
+			}
+			if err := os.WriteFile(out, data, 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote %s\n", out)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", "md", "html, md or txt")
+	cmd.Flags().StringVarP(&out, "out", "o", "", "output path (default stdout)")
+	return cmd
+}
+
+func newPrintCmd() *cobra.Command {
+	var out string
+	cmd := &cobra.Command{
+		Use:   "print TITLE",
+		Short: "Open a print-ready article in the browser",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			title := strings.Join(args, " ")
+			data, _, err := a.lib.ExportTitle(context.Background(), title, "print")
+			if err != nil {
+				return err
+			}
+			if out == "" {
+				f, err := os.CreateTemp(a.cfg.DataDir, "print-*.html")
+				if err != nil {
+					return err
+				}
+				out = f.Name()
+				f.Close()
+			}
+			if err := os.WriteFile(out, data, 0o644); err != nil {
+				return err
+			}
+			if err := openBrowser(out); err != nil {
+				return fmt.Errorf("wrote %s; could not open browser: %w", out, err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&out, "out", "o", "", "write HTML to this path instead of a temp file")
+	return cmd
+}
+
+func newBookmarkCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "bookmark", Short: "Manage bookmarks"}
+	add := &cobra.Command{
+		Use:   "add TITLE",
+		Short: "Bookmark an article",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			v, err := a.lib.ViewByTitle(context.Background(), strings.Join(args, " "))
+			if err != nil {
+				return err
+			}
+			on, err := a.lib.ToggleBookmark(context.Background(), v.Article.ID)
+			if err != nil {
+				return err
+			}
+			if !on {
+				on, _ = a.lib.ToggleBookmark(context.Background(), v.Article.ID)
+			}
+			fmt.Printf("Bookmarked %s\n", v.Article.Title)
+			return nil
+		},
+	}
+	remove := &cobra.Command{
+		Use:   "remove TITLE",
+		Short: "Remove a bookmark",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			v, err := a.lib.ViewByTitle(context.Background(), strings.Join(args, " "))
+			if err != nil {
+				return err
+			}
+			on, err := a.lib.ToggleBookmark(context.Background(), v.Article.ID)
+			if err != nil {
+				return err
+			}
+			if on {
+				_, _ = a.lib.ToggleBookmark(context.Background(), v.Article.ID)
+			}
+			fmt.Printf("Removed bookmark for %s\n", v.Article.Title)
+			return nil
+		},
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List bookmarks",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			bm, err := a.lib.Bookmarks(context.Background())
+			if err != nil {
+				return err
+			}
+			for _, b := range bm {
+				fmt.Printf("%s  /wiki/%s\n", b.Title, b.Slug)
+			}
+			return nil
+		},
+	}
+	cmd.AddCommand(add, remove, list)
+	return cmd
+}
+
+func newHistoryCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "history",
+		Short: "List recently read articles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			h, err := a.lib.History(context.Background(), 50)
+			if err != nil {
+				return err
+			}
+			for _, e := range h {
+				fmt.Printf("%s  %s  /wiki/%s\n", e.LastViewedAt, e.Title, e.Slug)
+			}
+			return nil
+		},
+	}
+	return cmd
+}
+
+func newRandomCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "random",
+		Short: "Print a random article",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			v, err := a.lib.Random(context.Background())
+			if err != nil {
+				return err
+			}
+			_ = a.lib.RecordView(context.Background(), v.Article.ID)
+			return showView(a.lib, v, "text")
+		},
+	}
+}
+
+func newServeCmd() *cobra.Command {
+	var addr string
+	var open bool
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Start the web interface",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if open {
+				go func() {
+					time.Sleep(400 * time.Millisecond)
+					_ = openBrowser("http://" + addr + "/")
+				}()
+			}
+			fmt.Fprintf(os.Stderr, "Emergency Wikipedia is available at http://%s/\n", addr)
+			return web.Run(ctx, a.lib, addr)
+		},
+	}
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
+	cmd.Flags().BoolVar(&open, "open", true, "open the browser")
+	return cmd
+}
+
+func newTUICmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "tui",
+		Short: "Browse the library in the terminal",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runTUI(cmd)
+		},
+	}
+}
+
+func runTUI(cmd *cobra.Command) error {
+	a, err := load(cmd)
+	if err != nil {
+		return err
+	}
+	defer a.close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return tui.Run(ctx, a.lib)
+}
+
+func newStatsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stats",
+		Short: "Show library statistics",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			st, err := a.lib.Stats(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Edition:   %s (%s)\n", st.Edition.Name, st.Edition.Status)
+			fmt.Printf("Articles:  %d\n", st.Articles)
+			fmt.Printf("Words:     %d\n", st.Words)
+			fmt.Printf("Links:     %d (%d resolved)\n", st.Links, st.Resolved)
+			fmt.Printf("Bookmarks: %d\n", st.Bookmarks)
+			fmt.Printf("Database:  %s\n", humanBytes(st.DBBytes))
+			return nil
+		},
+	}
+}
+
+func newDoctorCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check database health and editions",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if err := a.st.Integrity(context.Background()); err != nil {
+				return fmt.Errorf("integrity check failed: %w", err)
+			}
+			st, err := a.lib.Stats(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Println("Database:  ok")
+			fmt.Printf("Path:      %s\n", a.cfg.DBPath)
+			fmt.Printf("Edition:   %s (%s)\n", st.Edition.Name, st.Edition.Status)
+			fmt.Printf("Articles:  %d\n", st.Articles)
+			fmt.Printf("Links:     %d (%d resolved)\n", st.Links, st.Resolved)
+			if st.Articles == 0 {
+				fmt.Println("Library is empty. Run: wiki download --top 10000")
+			}
+			return nil
+		},
+	}
+}
+
+func newZimCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "zim", Short: "Download and import Kiwix ZIM archives"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List available English Wikipedia Kiwix packs",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _ := config.Default()
+			packs, err := zim.ListPacks(context.Background(), cfg.UserAgent)
+			if err != nil {
+				return err
+			}
+			for _, p := range packs {
+				fmt.Printf("%-24s %-9s %8s  %s\n", p.Name, zim.HumanBytes(p.Size), strconv.Itoa(p.ArticleCount), p.Title)
+			}
+			return nil
+		},
+	}
+	var pack, dest string
+	download := &cobra.Command{
+		Use:   "download [pack]",
+		Short: "Download a Kiwix pack (top100, best, top1m)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _ := config.Default()
+			if len(args) > 0 {
+				pack = args[0]
+			}
+			if dest == "" {
+				dest = cfg.DataDir
+			}
+			pp := &byteProgress{}
+			path, err := zim.Download(context.Background(), cfg.UserAgent, pack, dest, pp.update)
+			pp.finish()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Downloaded %s\n", path)
+			return nil
+		},
+	}
+	download.Flags().StringVar(&pack, "pack", "top100", "pack alias or Kiwix name")
+	download.Flags().StringVarP(&dest, "dest", "d", "", "download directory (default data directory)")
+	var edition string
+	var limit int
+	importCmd := &cobra.Command{
+		Use:   "import FILE.zim",
+		Short: "Import a Kiwix ZIM archive into the offline database",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			pp := &progressPrinter{}
+			ed, err := zim.Import(ctx, a.st, args[0], zim.ImportOptions{Edition: edition, Limit: limit, Progress: pp.update})
+			pp.finish()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Imported edition %q: %d articles.\n", ed.Name, ed.ArticleCount)
+			return nil
+		},
+	}
+	importCmd.Flags().StringVar(&edition, "edition", "zim", "edition name")
+	importCmd.Flags().IntVar(&limit, "limit", 0, "maximum articles to import")
+	cmd.AddCommand(list, download, importCmd)
+	return cmd
+}
+
+func showView(lib *library.Library, v library.ArticleView, format string) error {
+	switch strings.ToLower(format) {
+	case "html", "htm":
+		fmt.Print(v.Article.HTML)
+	case "md", "markdown":
+		md, err := lib.Markdown(context.Background(), v.Article.ID)
+		if err != nil {
+			return err
+		}
+		fmt.Print(md)
+	default:
+		fmt.Printf("%s\n\n%s\n", v.Article.Title, v.Article.Text)
+	}
+	return nil
+}
+
+type progressPrinter struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (p *progressPrinter) update(done, total int, title string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if done != total && time.Since(p.last) < 200*time.Millisecond {
+		return
+	}
+	p.last = time.Now()
+	if total > 0 {
+		fmt.Fprintf(os.Stderr, "\r  %d/%d  %-60.60s", done, total, title)
+	} else {
+		fmt.Fprintf(os.Stderr, "\r  %d  %-60.60s", done, title)
+	}
+	if done == total {
+		fmt.Fprintln(os.Stderr)
+	}
+}
+
+func (p *progressPrinter) finish() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fmt.Fprintln(os.Stderr)
+}
+
+type byteProgress struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (p *byteProgress) update(done, total int64, name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if done != total && time.Since(p.last) < 200*time.Millisecond {
+		return
+	}
+	p.last = time.Now()
+	fmt.Fprintf(os.Stderr, "\r  %s", zim.FormatProgress(done, total, name))
+	if total > 0 && done >= total {
+		fmt.Fprintln(os.Stderr)
+	}
+}
+
+func (p *byteProgress) finish() { fmt.Fprintln(os.Stderr) }
+
+func statsLinks(ctx context.Context, a *app) int {
+	st, err := a.lib.Stats(ctx)
+	if err != nil {
+		return 0
+	}
+	return st.Links
+}
+
+func openBrowser(target string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	return cmd.Start()
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for x := n / unit; x >= unit; x /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}

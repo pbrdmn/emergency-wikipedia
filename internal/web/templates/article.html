@@ -1,0 +1,51 @@
+{{define "content"}}
+<article class="article {{if .Print}}print-view{{end}}">
+  <header class="article-head">
+    <div class="article-kicker"><a href="/">Library</a> / Article</div>
+    <h1>{{.Article.Title}}</h1>
+    {{if .Article.Summary}}<p class="article-summary">{{.Article.Summary}}</p>{{end}}
+    <div class="article-meta">
+      {{.Article.WordCount}} words
+      {{if .Article.RevisionID}} · revision {{.Article.RevisionID}}{{end}}
+      {{if .Article.SourceURL}} · <a href="{{.Article.SourceURL}}" target="_blank" rel="noopener">source</a>{{end}}
+    </div>
+    {{if not .Print}}
+    <div class="article-actions">
+      {{template "bookmark_button" .}}
+      <button class="action-btn" type="button" data-copy-slug="{{.Article.Slug}}" data-copy-format="md">Copy Markdown</button>
+      <button class="action-btn" type="button" data-copy-slug="{{.Article.Slug}}" data-copy-format="txt">Copy text</button>
+      <a class="action-btn" href="/export/{{.Article.Slug}}/html">Export HTML</a>
+      <a class="action-btn" href="/print/{{.Article.Slug}}" target="_blank">Print</a>
+    </div>
+    {{end}}
+  </header>
+
+  <div class="article-layout">
+    {{if and .TOC (not .Print)}}
+    <aside class="toc" aria-label="Contents">
+      <div class="toc-title">Contents</div>
+      <ol>
+        {{range .TOC}}<li class="toc-level-{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>{{end}}
+      </ol>
+    </aside>
+    {{end}}
+    <div class="article-body">
+      {{safeHTML .Article.HTML}}
+    </div>
+  </div>
+
+  {{if and .Backlinks (not .Print)}}
+  <section class="backlinks">
+    <h2>Linked from</h2>
+    <ul class="compact-list">
+      {{range .Backlinks}}<li><a href="/wiki/{{.Slug}}">{{.Title}}</a></li>{{end}}
+    </ul>
+  </section>
+  {{end}}
+
+  <div class="article-attribution">
+    From <a href="{{.Article.SourceURL}}" target="_blank" rel="noopener">Wikipedia</a>{{if .Article.RevisionID}}, revision {{.Article.RevisionID}}{{end}}.
+    Text is available under the <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> license.
+  </div>
+</article>
+{{end}}

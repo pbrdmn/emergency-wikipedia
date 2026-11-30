@@ -1,0 +1,45 @@
+{{define "content"}}
+<section class="hero">
+  <p class="eyebrow">Offline knowledge, always available</p>
+  <h1>Emergency Wikipedia</h1>
+  <p class="lede">Search {{.Stats.Articles}} popular English Wikipedia articles. No network required.</p>
+  <form class="hero-search" action="/search" method="get" role="search">
+    <input type="search" name="q" placeholder="Try “black hole”, “antibiotic”, “solar eclipse”…" autofocus aria-label="Search">
+    <button type="submit">Search</button>
+  </form>
+  <div class="quick-links">
+    <a href="/random">Random article</a>
+    <a href="/bookmarks">Bookmarks</a>
+    <a href="/history">Continue reading</a>
+  </div>
+</section>
+
+{{if eq .Stats.Articles 0}}
+<section class="empty-state">
+  <h2>Your library is empty</h2>
+  <p>Build an offline edition from the command line:</p>
+  <pre><code>wiki download --top 10000</code></pre>
+  <p>Or import a Kiwix archive:</p>
+  <pre><code>wiki zim import wikipedia_en_100.zim</code></pre>
+</section>
+{{else}}
+<div class="home-grid">
+  <section>
+    <div class="section-head"><h2>Popular articles</h2><a href="/search?q=">Browse all</a></div>
+    <ol class="link-list">
+      {{range .Popular}}<li><a href="/wiki/{{.Slug}}">{{.Title}}</a><span>{{.WordCount}} words</span></li>{{end}}
+    </ol>
+  </section>
+  <aside>
+    <div class="section-head"><h2>Continue reading</h2><a href="/history">All</a></div>
+    {{if .History}}
+    <ul class="compact-list">{{range .History}}<li><a href="/wiki/{{.Slug}}">{{.Title}}</a></li>{{end}}</ul>
+    {{else}}<p class="muted">Articles you read will appear here.</p>{{end}}
+    <div class="section-head spaced"><h2>Bookmarks</h2><a href="/bookmarks">All</a></div>
+    {{if .Bookmarks}}
+    <ul class="compact-list">{{range .Bookmarks}}<li><a href="/wiki/{{.Slug}}">{{.Title}}</a></li>{{end}}</ul>
+    {{else}}<p class="muted">Press the bookmark button while reading.</p>{{end}}
+  </aside>
+</div>
+{{end}}
+{{end}}

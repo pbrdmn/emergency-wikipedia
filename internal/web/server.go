@@ -1,0 +1,365 @@
+package web
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/library"
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about"}
+
+type pageData struct {
+	Title     string
+	Query     string
+	Results   []model.SearchResult
+	Popular   []model.SearchResult
+	History   []store.HistoryEntry
+	Bookmarks []store.Bookmark
+	Stats     model.Stats
+	Edition   model.Edition
+	Article   model.Article
+	TOC       []struct {
+		Level int
+		ID    string
+		Text  string
+	}
+	Backlinks  []model.Backlink
+	Bookmarked bool
+	Print      bool
+	PageClass  string
+}
+
+type Server struct {
+	lib      *library.Library
+	pages    map[string]*template.Template
+	partials *template.Template
+}
+
+func New(lib *library.Library) (*Server, error) {
+	funcs := template.FuncMap{
+		"safeHTML": func(s string) template.HTML { return template.HTML(s) },
+		"markSnippet": func(s string) template.HTML {
+			e := html.EscapeString(s)
+			e = strings.ReplaceAll(e, "\x01", "<mark>")
+			e = strings.ReplaceAll(e, "\x02", "</mark>")
+			return template.HTML(e)
+		},
+		"humanBytes": humanBytes,
+		"wikiURL": func(title string) string {
+			return "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(title, " ", "_"))
+		},
+		"lower": strings.ToLower,
+	}
+	s := &Server{lib: lib, pages: make(map[string]*template.Template)}
+	for _, name := range pageNames {
+		t, err := template.New("base").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, fmt.Errorf("parse template %s: %w", name, err)
+		}
+		s.pages[name] = t
+	}
+	p, err := template.New("partials").Funcs(funcs).ParseFS(templateFS, "templates/partials.html", "templates/search.html")
+	if err != nil {
+		return nil, err
+	}
+	s.partials = p
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(staticFS, "static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
+	mux.HandleFunc("GET /", s.home)
+	mux.HandleFunc("GET /search", s.search)
+	mux.HandleFunc("GET /wiki/{slug}", s.article)
+	mux.HandleFunc("GET /print/{slug}", s.print)
+	mux.HandleFunc("GET /missing", s.missing)
+	mux.HandleFunc("GET /bookmarks", s.bookmarks)
+	mux.HandleFunc("POST /bookmarks/{id}", s.toggleBookmark)
+	mux.HandleFunc("GET /history", s.history)
+	mux.HandleFunc("GET /random", s.random)
+	mux.HandleFunc("GET /export/{slug}/{format}", s.export)
+	mux.HandleFunc("GET /about", s.about)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /api/search", s.apiSearch)
+	return securityHeaders(mux)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) baseData(ctx context.Context) pageData {
+	var d pageData
+	ed, err := s.lib.Edition(ctx)
+	if err == nil {
+		d.Edition = ed
+		d.Stats, _ = s.lib.Stats(ctx)
+	}
+	return d
+}
+
+func (s *Server) render(w http.ResponseWriter, name string, d pageData) {
+	t, ok := s.pages[name]
+	if !ok {
+		http.Error(w, "template not found", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := t.ExecuteTemplate(w, "base", d); err != nil {
+		fmt.Fprintf(w, "render error: %v", err)
+	}
+}
+
+func (s *Server) home(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	d := s.baseData(ctx)
+	d.Title = ""
+	d.Popular, _ = s.lib.Popular(ctx, 12)
+	d.History, _ = s.lib.History(ctx, 5)
+	d.Bookmarks, _ = s.lib.Bookmarks(ctx)
+	if len(d.Bookmarks) > 5 {
+		d.Bookmarks = d.Bookmarks[:5]
+	}
+	s.render(w, "home", d)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	d := s.baseData(ctx)
+	d.Title = "Search"
+	d.Query = q
+	if q != "" {
+		d.Results, _ = s.lib.Search(ctx, q, 50, 0)
+	}
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = s.partials.ExecuteTemplate(w, "search_results", d)
+		return
+	}
+	s.render(w, "search", d)
+}
+
+func (s *Server) article(w http.ResponseWriter, r *http.Request) {
+	s.renderArticle(w, r, false)
+}
+
+func (s *Server) print(w http.ResponseWriter, r *http.Request) {
+	s.renderArticle(w, r, true)
+}
+
+func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode bool) {
+	ctx := r.Context()
+	slug := r.PathValue("slug")
+	v, err := s.lib.ViewBySlug(ctx, slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		w.WriteHeader(http.StatusNotFound)
+		d := s.baseData(ctx)
+		d.Title = "Article not found"
+		d.PageClass = "error"
+		s.render(w, "missing", d)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if !printMode {
+		_ = s.lib.RecordView(ctx, v.Article.ID)
+	}
+	d := s.baseData(ctx)
+	d.Title = v.Article.Title
+	d.Article = v.Article
+	d.Backlinks = v.Backlinks
+	d.Bookmarked = v.Bookmarked
+	d.Print = printMode
+	d.PageClass = "reader"
+	for _, h := range v.TOC {
+		d.TOC = append(d.TOC, struct {
+			Level int
+			ID    string
+			Text  string
+		}{h.Level, h.ID, h.Text})
+	}
+	s.render(w, "article", d)
+}
+
+func (s *Server) missing(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	if title != "" {
+		if a, err := s.lib.Store.GetArticleByTitle(ctx, title); err == nil {
+			http.Redirect(w, r, "/wiki/"+url.PathEscape(a.Slug), http.StatusFound)
+			return
+		}
+	}
+	d := s.baseData(ctx)
+	d.Title = title
+	if title == "" {
+		d.Title = "Article not available"
+	}
+	s.render(w, "missing", d)
+}
+
+func (s *Server) bookmarks(w http.ResponseWriter, r *http.Request) {
+	d := s.baseData(r.Context())
+	d.Title = "Bookmarks"
+	d.Bookmarks, _ = s.lib.Bookmarks(r.Context())
+	s.render(w, "bookmarks", d)
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	d := s.baseData(r.Context())
+	d.Title = "History"
+	d.History, _ = s.lib.History(r.Context(), 100)
+	s.render(w, "history", d)
+}
+
+func (s *Server) random(w http.ResponseWriter, r *http.Request) {
+	v, err := s.lib.Random(r.Context())
+	if err != nil {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/wiki/"+url.PathEscape(v.Article.Slug), http.StatusFound)
+}
+
+func (s *Server) toggleBookmark(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad article id", 400)
+		return
+	}
+	ctx := r.Context()
+	on, err := s.lib.ToggleBookmark(ctx, id)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	a, err := s.lib.Store.GetArticleByID(ctx, id)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	d := pageData{Article: a, Bookmarked: on}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = s.partials.ExecuteTemplate(w, "bookmark_button", d)
+}
+
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	format := strings.ToLower(r.PathValue("format"))
+	data, ext, err := s.lib.Export(r.Context(), slug, format)
+	if err != nil {
+		http.Error(w, err.Error(), 404)
+		return
+	}
+	ct := "text/plain; charset=utf-8"
+	switch ext {
+	case "html":
+		ct = "text/html; charset=utf-8"
+	case "md":
+		ct = "text/markdown; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", slug+"."+ext))
+	}
+	_, _ = w.Write(data)
+}
+
+func (s *Server) about(w http.ResponseWriter, r *http.Request) {
+	d := s.baseData(r.Context())
+	d.Title = "About"
+	s.render(w, "about", d)
+}
+
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if err := s.lib.Store.Integrity(r.Context()); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 20
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n <= 100 {
+		limit = n
+	}
+	res, err := s.lib.Search(r.Context(), q, limit, 0)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"query": q, "results": res})
+}
+
+// Run starts the HTTP server and blocks until the context is cancelled.
+func Run(ctx context.Context, lib *library.Library, addr string) error {
+	s, err := New(lib)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	err = srv.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for x := n / unit; x >= unit; x /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
