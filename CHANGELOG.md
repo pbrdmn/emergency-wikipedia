@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-01
+
+### Added
+
+- Web footer now shows running/queued job count and links to `/jobs`.
+- New `/jobs` page lists running and recent background jobs with source article,
+  status, progress and failure count.
+- `!W` brand mark.
+
+### Changed
+
+- Job pages are discoverable directly from every web page footer.
+
 ## [0.7.3] - 2026-12-01
 
 ### Added
