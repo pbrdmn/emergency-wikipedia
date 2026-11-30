@@ -26,6 +26,7 @@ type Options struct {
 	UserAgent string
 	Refresh   bool
 	Media     string
+	Titles    []string
 	Progress  func(phase string, done, total int, detail string)
 }
 
@@ -62,7 +63,11 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 			opts.Progress(phase, done, total, detail)
 		}
 	}
-	params := fmt.Sprintf(`{"top":%d,"months":%d,"ranking":"pageviews"}`, opts.Top, opts.Months)
+	ranking := "pageviews"
+	if len(opts.Titles) > 0 {
+		ranking = "preset"
+	}
+	params := fmt.Sprintf(`{"top":%d,"months":%d,"ranking":%q}`, opts.Top, opts.Months, ranking)
 	ed, err := in.Store.GetOrCreateEdition(ctx, opts.Edition, opts.Lang, "api", "", params)
 	if err != nil {
 		return ed, err
@@ -71,13 +76,22 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 		return ed, err
 	}
 
-	candidates, err := in.Client.TopCandidates(ctx, opts.Months, func(done, total int, detail string) {
-		report("ranking", done, total, detail)
-	})
-	if err != nil {
-		return ed, err
+	var candidates []wikiapi.Candidate
+	if len(opts.Titles) > 0 {
+		for _, title := range opts.Titles {
+			candidates = append(candidates, wikiapi.Candidate{Title: title})
+		}
+		report("ranking", 1, 1, "curated preset")
+	} else {
+		var err error
+		candidates, err = in.Client.TopCandidates(ctx, opts.Months, func(done, total int, detail string) {
+			report("ranking", done, total, detail)
+		})
+		if err != nil {
+			return ed, err
+		}
 	}
-	if len(candidates) < opts.Top && opts.Months < 132 {
+	if len(opts.Titles) == 0 && len(candidates) < opts.Top && opts.Months < 132 {
 		if more, err := in.Client.TopCandidates(ctx, 132, func(done, total int, detail string) {
 			report("ranking", done, total, detail+" (extending history)")
 		}); err == nil && len(more) > len(candidates) {
@@ -106,7 +120,7 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 		}
 		return pages[i].Views > pages[j].Views
 	})
-	if len(pages) > opts.Top {
+	if len(opts.Titles) == 0 && len(pages) > opts.Top {
 		pages = pages[:opts.Top]
 	}
 

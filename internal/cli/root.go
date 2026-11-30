@@ -25,6 +25,7 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/jobs"
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/presets"
 	"github.com/pbrdmn/emergency-wikipedia/internal/progress"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 	"github.com/pbrdmn/emergency-wikipedia/internal/tui"
@@ -52,6 +53,7 @@ func newRoot() *cobra.Command {
 
 Common workflows:
   wiki download --top 1000          Fast starter edition
+  wiki download --preset emergency  Curated emergency pack
   wiki download --top 10000         Default full edition
   wiki update                       Refresh changed articles only
   wiki fetch "black hole"           Add one article on demand
@@ -134,7 +136,7 @@ func newDownloadCmd() *cobra.Command {
 	var top, months, jobs int
 	var edition string
 	var refresh bool
-	var progressMode, media string
+	var progressMode, media, preset string
 	cmd := &cobra.Command{
 		Use:   "download",
 		Short: "Build an offline edition from Wikimedia pageview rankings",
@@ -168,10 +170,20 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 				return fmt.Errorf("--top must be positive")
 			}
 			pp := progress.New(progressMode)
-			pp.Line("Building edition %q with up to %d articles (%d months of pageviews).", edition, top, months)
+			var titles []string
+			if preset != "" {
+				var ok bool
+				titles, ok = presets.Get(preset)
+				if !ok {
+					return fmt.Errorf("unknown preset %q (choose emergency, medical or survival)", preset)
+				}
+				pp.Line("Building edition %q from the %s preset (%d curated articles).", edition, preset, len(titles))
+			} else {
+				pp.Line("Building edition %q with up to %d articles (%d months of pageviews).", edition, top, months)
+			}
 			pp.Line("This is resumable; press Ctrl+C and rerun the same command if needed.")
 			ing := ingest.New(a.st, a.cfg.UserAgent, a.cfg.Lang)
-			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Media: media, Progress: pp.Update})
+			ed, err := ing.Download(ctx, ingest.Options{Top: top, Months: months, Jobs: jobs, Edition: edition, Lang: a.cfg.Lang, UserAgent: a.cfg.UserAgent, Refresh: refresh, Media: media, Titles: titles, Progress: pp.Update})
 			pp.Finish()
 			if err != nil {
 				return err
@@ -188,6 +200,7 @@ A 10,000-article text-only edition usually takes 30-60 minutes and about
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch already-cached articles instead of skipping them")
 	cmd.Flags().StringVar(&progressMode, "progress", "auto", "progress style: auto, plain or none")
 	cmd.Flags().StringVar(&media, "media", "lead", "media policy: lead or none")
+	cmd.Flags().StringVar(&preset, "preset", "", "curated preset: emergency, medical or survival")
 	return cmd
 }
 

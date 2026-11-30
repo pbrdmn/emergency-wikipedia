@@ -38,6 +38,7 @@ func TestDownloadHelp(t *testing.T) {
 		"--refresh",
 		"--progress string",
 		"--media string",
+		"--preset string",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("download help does not contain %q:\n%s", want, out)

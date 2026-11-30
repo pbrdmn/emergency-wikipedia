@@ -70,9 +70,13 @@ The installed executable is named **`wiki`**.
 
 ```bash
 wiki download --top 10000 --months 60 --jobs 4
+wiki download --preset emergency
+wiki download --preset medical
+wiki download --preset survival
 ```
 
-The default source is the Wikimedia pageview API. The tool unions monthly
+Presets use curated article lists for emergency, medical or survival use. The
+default source is the Wikimedia pageview API. The tool unions monthly
 top-1000 rankings, filters utility namespaces and redirects, resolves canonical
 article titles, fetches parsed article HTML, and stores normalized text, HTML,
 links and search data in SQLite.
