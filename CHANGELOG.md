@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- Link picker now shows only links available offline by default.
+- `m` toggles missing links; internal links are listed first.
+- `/` filters links by title or anchor text.
+- `f` fetches a selected missing article from Wikipedia, caches it, and opens it.
+- Link rows show anchor text when it differs from the target title.
+- `space` pages down; `shift+space` and `B` page up in articles.
+- Tests for link filtering, missing-link toggling, and paging.
+
+### Changed
+
+- Link picker header shows available/missing counts and the current view mode.
+- TUI now receives an on-demand fetcher from the CLI.
+
 ## [0.3.5] - 2026-11-30
 
 ### Added
