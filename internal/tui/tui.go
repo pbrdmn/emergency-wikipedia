@@ -248,6 +248,7 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.loadBookmarks()
 	case "ctrl+r":
 		m.articleStack = nil
+		m.prev = m.screen
 		m.loading = true
 		return m, func() tea.Msg {
 			v, err := m.lib.Random(m.ctx)
@@ -501,6 +502,7 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			slug = m.history[m.selected].Slug
 		}
 		m.articleStack = nil
+		m.prev = m.screen
 		m.loading = true
 		return m, m.openArticle(slug, m.screen)
 	case "?":
@@ -539,6 +541,7 @@ func (m model) updateLinksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pushArticle()
+		m.prev = screenArticle
 		m.loading = true
 		return m, m.openArticle(link.TargetSlug, screenArticle)
 	case "?":
@@ -553,6 +556,7 @@ func (m model) openSelectedArticle(prev screen) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.articleStack = nil
+	m.prev = prev
 	m.loading = true
 	return m, m.openArticle(m.results[m.selected].Slug, prev)
 }

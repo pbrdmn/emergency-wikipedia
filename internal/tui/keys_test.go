@@ -6,6 +6,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+
+	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
 )
 
 func isQuit(cmd tea.Cmd) bool {
@@ -68,5 +70,16 @@ func TestArticleQGoesBack(t *testing.T) {
 	mm, _ := m.Update(keyRunes("q"))
 	if got := mm.(model).screen; got != screenResults {
 		t.Fatalf("article q went to screen %d, want results", got)
+	}
+}
+
+func TestOpeningResultSetsPreviousScreen(t *testing.T) {
+	m := model{
+		screen:  screenResults,
+		results: []appmodel.SearchResult{{Title: "Test", Slug: "test"}},
+	}
+	mm, _ := m.openSelectedArticle(screenResults)
+	if got := mm.(model).prev; got != screenResults {
+		t.Fatalf("prev = %d, want screenResults", got)
 	}
 }
