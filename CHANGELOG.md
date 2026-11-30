@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-01
+
+### Added
+
+- Incremental `wiki update` command that fetches only changed article revisions.
+- Curated `--preset emergency|medical|survival` editions.
+- Lead image source attribution in the web UI.
+- TUI section outline with `t` and Enter-to-jump.
+- Web citation target highlighting.
+- Named reading collections with add/list/show/remove.
+- Collection export as Markdown, plain text or HTML.
+- Tests for revisions, presets, collections and collection exports.
+
 ## [0.10.2] - 2026-12-01
 
 ### Fixed
