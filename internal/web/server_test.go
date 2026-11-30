@@ -197,8 +197,11 @@ func TestFetchMissingArticleHTMX(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("HX-Redirect") != "/wiki/fetched" {
-		t.Fatalf("status=%d redirect=%q", resp.StatusCode, resp.Header.Get("HX-Redirect"))
+	if resp.StatusCode != 200 || resp.Header.Get("X-Wiki-Replace") != "/wiki/fetched" {
+		t.Fatalf("status=%d replace=%q", resp.StatusCode, resp.Header.Get("X-Wiki-Replace"))
+	}
+	if resp.Header.Get("HX-Redirect") != "" {
+		t.Fatal("fetch should replace history, not push with HX-Redirect")
 	}
 }
 
@@ -325,12 +328,25 @@ func TestSameOriginLoopbackAliases(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/fetch-links", nil)
 	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Origin", "http://localhost:8080")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	if !sameOrigin(req) {
-		t.Fatal("localhost/127.0.0.1 loopback alias should be same-origin")
+		t.Fatal("localhost/127.0.0.1 loopback alias should be allowed even when Sec-Fetch-Site says cross-site")
 	}
 	req.Header.Set("Origin", "https://evil.example")
 	if sameOrigin(req) {
 		t.Fatal("cross-origin request should be rejected")
+	}
+}
+
+func TestSameOriginWithoutOrigin(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/fetch-links", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	if sameOrigin(req) {
+		t.Fatal("cross-site request without Origin should be rejected")
+	}
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if !sameOrigin(req) {
+		t.Fatal("same-origin request without Origin should be allowed")
 	}
 }

@@ -60,7 +60,13 @@
   if (window.htmx) {
     htmx.config.allowEval = false;
     document.addEventListener("htmx:afterRequest", (e) => {
-      const target = e.detail && e.detail.xhr ? e.detail.xhr.getResponseHeader("HX-Redirect") : null;
+      if (!e.detail || !e.detail.xhr) return;
+      const replace = e.detail.xhr.getResponseHeader("X-Wiki-Replace");
+      if (replace) {
+        window.location.replace(replace);
+        return;
+      }
+      const target = e.detail.xhr.getResponseHeader("HX-Redirect");
       if (target) window.location.assign(target);
     });
   }

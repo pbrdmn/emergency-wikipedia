@@ -323,7 +323,7 @@ func (s *Server) fetchMissing(w http.ResponseWriter, r *http.Request) {
 func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
 	target := "/wiki/" + url.PathEscape(slug)
 	if r.Header.Get("HX-Request") == "true" {
-		w.Header().Set("HX-Redirect", target)
+		w.Header().Set("X-Wiki-Replace", target)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("<p>Fetched. Opening article…</p>"))
@@ -333,23 +333,21 @@ func redirectArticle(w http.ResponseWriter, r *http.Request, slug string) {
 }
 
 func sameOrigin(r *http.Request) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		return false
-	}
+	site := r.Header.Get("Sec-Fetch-Site")
 	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
+	if origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		if strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+		// Browsers classify localhost and 127.0.0.1 as different sites, so
+		// Sec-Fetch-Site may say "cross-site" even though both are loopback.
+		return isLoopbackHost(u.Hostname()) && isLoopbackHost(hostname(r.Host))
 	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	// Localhost aliases are common when the server is opened via localhost but
-	// the Host header uses 127.0.0.1 (or vice versa).
-	return isLoopbackHost(u.Hostname()) && isLoopbackHost(hostname(r.Host))
+	return site != "cross-site"
 }
 
 func hostname(hostport string) string {

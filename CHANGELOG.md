@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.2] - 2026-12-01
+
+### Fixed
+
+- Fetched articles now replace the missing-page history entry with
+  `location.replace`, so browser Back does not return to the missing page.
+- HTMX fetch completion uses `X-Wiki-Replace` instead of pushing via redirect.
+- Loopback origin aliases are accepted even when `Sec-Fetch-Site` reports
+  `cross-site` because the browser treats localhost and 127.0.0.1 as different
+  sites.
+- Added regression tests for loopback cross-site fetches and history replacement.
+
 ## [0.7.1] - 2026-12-01
 
 ### Fixed
