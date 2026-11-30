@@ -71,12 +71,14 @@ type model struct {
 	bookmarks        []store.Bookmark
 	history          []store.HistoryEntry
 
-	status    string
-	err       error
-	loading   bool
-	showImage bool
-	jobID     int64
-	jobActive bool
+	status      string
+	err         error
+	loading     bool
+	showImage   bool
+	jobID       int64
+	jobActive   bool
+	linkMode    bool
+	linkModeIdx int
 }
 
 type statsMsg struct {
@@ -215,6 +217,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.markdown = msg.markdown
 		m.links = msg.links
 		m.screen = screenArticle
+		m.linkMode = false
+		m.linkModeIdx = 0
 		m.input.Blur()
 		m.renderArticle()
 		m.status = ""
@@ -399,6 +403,9 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.linkMode {
+		return m.updateLinkMode(msg)
+	}
 	switch msg.String() {
 	case "q", "esc", "h", "H":
 		if m.restoreArticle() {
@@ -471,7 +478,18 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.status = "Opened source in browser"
 		}
 		return m, nil
-	case "l", "L":
+	case "l":
+		if len(m.links) == 0 {
+			m.status = "No links found in this article"
+			return m, nil
+		}
+		m.linkMode = true
+		m.linkModeIdx = 0
+		m.renderArticle()
+		m.status = m.linkStatus()
+		return m, nil
+	case "L":
+		m.linkMode = false
 		m.prev = screenArticle
 		m.screen = screenLinks
 		m.selected = 0
@@ -540,6 +558,70 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd
+}
+
+func (m model) updateLinkMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "l", "esc", "q", "h":
+		m.linkMode = false
+		m.renderArticle()
+		m.status = ""
+		return m, nil
+	case "L":
+		m.linkMode = false
+		m.prev = screenArticle
+		m.screen = screenLinks
+		m.selected = 0
+		m.showMissingLinks = false
+		m.linkFiltering = false
+		m.linkInput.SetValue("")
+		m.linkInput.Blur()
+		return m, nil
+	case "j", "down":
+		if len(m.links) == 0 {
+			return m, nil
+		}
+		m.linkModeIdx = (m.linkModeIdx + 1) % len(m.links)
+		m.renderArticle()
+		m.status = m.linkStatus()
+		return m, nil
+	case "k", "up":
+		if len(m.links) == 0 {
+			return m, nil
+		}
+		m.linkModeIdx = (m.linkModeIdx - 1 + len(m.links)) % len(m.links)
+		m.renderArticle()
+		m.status = m.linkStatus()
+		return m, nil
+	case "enter":
+		if len(m.links) == 0 {
+			return m, nil
+		}
+		link := m.links[m.linkModeIdx]
+		if link.TargetID == 0 || link.TargetSlug == "" {
+			m.status = "Not in this edition: " + link.TargetTitle + "  (press L for the link list)"
+			return m, nil
+		}
+		m.linkMode = false
+		m.pushArticle()
+		m.loading = true
+		return m, m.openArticle(link.TargetSlug, screenArticle)
+	case "?":
+		m.prev = screenArticle
+		m.screen = screenHelp
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m model) linkStatus() string {
+	if len(m.links) == 0 {
+		return ""
+	}
+	if m.linkModeIdx >= len(m.links) {
+		m.linkModeIdx = 0
+	}
+	return fmt.Sprintf("Link %d/%d: %s", m.linkModeIdx+1, len(m.links), m.links[m.linkModeIdx].TargetTitle)
 }
 
 func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -780,6 +862,8 @@ func (m *model) restoreArticle() bool {
 	m.article = last.view
 	m.markdown = last.markdown
 	m.links = last.links
+	m.linkMode = false
+	m.linkModeIdx = 0
 	m.screen = screenArticle
 	m.input.Blur()
 	m.renderArticle()
@@ -792,8 +876,14 @@ func (m *model) renderArticle() {
 	if m.article.Article.HTML == "" {
 		return
 	}
-	width := max(30, m.w-8)
-	md, err := render.TerminalMarkdown(m.article.Article.HTML, width)
+	width := max(30, m.termWidth()-8)
+	var md string
+	var err error
+	if m.linkMode {
+		md, err = render.TerminalMarkdownWithLinks(m.article.Article.HTML, width, m.links, m.linkModeIdx)
+	} else {
+		md, err = render.TerminalMarkdown(m.article.Article.HTML, width)
+	}
 	if err != nil {
 		md = m.article.Article.Text
 	}
@@ -818,7 +908,16 @@ func (m *model) renderArticle() {
 			img.WriteString("\n")
 		}
 	}
-	m.viewport.SetContent(header + img.String() + out)
+	content := header + img.String() + out
+	m.viewport.SetContent(content)
+	if m.linkMode {
+		for i, line := range strings.Split(content, "\n") {
+			if strings.Contains(line, "▶") {
+				m.viewport.SetYOffset(max(0, i-2))
+				break
+			}
+		}
+	}
 }
 
 func markdownRenderer(width int) (*glamour.TermRenderer, error) {
@@ -1063,7 +1162,8 @@ func (m model) viewHelp() string {
   ctrl+q       quit from anywhere
   j/k, ↑/↓     move selection or scroll
   l / enter    open selected item
-  L            choose a link while reading
+  l            highlight and step through links in context
+  L            open the link list
   space        page down
   shift+space  page up (B also works in terminals without shift+space)
   ctrl+d/u     half-page scroll
@@ -1089,7 +1189,7 @@ func (m model) hints() string {
 	case screenHome, screenResults:
 		return "s search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
-		return "s search · j/k scroll · l/L links · i image · h back · ? help · ctrl+q quit"
+		return "s search · j/k scroll · l inline links · L list · i image · h back · ctrl+q quit"
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:

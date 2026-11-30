@@ -204,3 +204,28 @@ func TestLinkPickerStartsBackgroundFetch(t *testing.T) {
 		t.Fatal("expected a polling command")
 	}
 }
+
+func TestInlineLinkMode(t *testing.T) {
+	m := model{
+		screen:  screenArticle,
+		article: library.ArticleView{Article: appmodel.Article{ID: 1, Title: "Test"}},
+		links: []appmodel.Link{
+			{TargetTitle: "One", TargetID: 1, TargetSlug: "one"},
+			{TargetTitle: "Two", TargetID: 2, TargetSlug: "two"},
+		},
+	}
+	mm, _ := m.updateArticleScreen(keyRunes("l"))
+	m = mm.(model)
+	if !m.linkMode || m.linkModeIdx != 0 {
+		t.Fatalf("l did not enter link mode: %#v", m.linkMode)
+	}
+	mm, _ = m.updateArticleScreen(keyRunes("j"))
+	m = mm.(model)
+	if m.linkModeIdx != 1 {
+		t.Fatalf("j did not advance link selection: %d", m.linkModeIdx)
+	}
+	mm, _ = m.updateArticleScreen(keyRunes("L"))
+	if mm.(model).screen != screenLinks {
+		t.Fatal("L did not open the link list")
+	}
+}

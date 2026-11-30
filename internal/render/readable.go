@@ -2,10 +2,13 @@ package render
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 	"golang.org/x/net/html"
+
+	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 )
 
 // TerminalMarkdown converts stored article HTML into a compact, link-friendly
@@ -13,6 +16,16 @@ import (
 // extracts infoboxes into a "Quick facts" block and renders ordinary tables as
 // readable rows.
 func TerminalMarkdown(rawHTML string, width int) (string, error) {
+	return terminalMarkdown(rawHTML, width, nil, -1, false)
+}
+
+// TerminalMarkdownWithLinks renders readable text with inline link markers.
+// The selected link is marked with ▶, and missing links retain the † marker.
+func TerminalMarkdownWithLinks(rawHTML string, width int, links []model.Link, selected int) (string, error) {
+	return terminalMarkdown(rawHTML, width, links, selected, true)
+}
+
+func terminalMarkdown(rawHTML string, width int, links []model.Link, selected int, linkMode bool) (string, error) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<div id="ew-root">` + rawHTML + `</div>`))
 	if err != nil {
 		return "", err
@@ -36,7 +49,11 @@ func TerminalMarkdown(rawHTML string, width int) (string, error) {
 		}
 	})
 
-	rw := &readWriter{width: width}
+	rw := &readWriter{width: width, linkSelected: selected}
+	if linkMode {
+		rw.linkMarkers = true
+		rw.linkIndex = makeLinkIndex(links)
+	}
 	if len(facts) > 0 {
 		rw.b.WriteString("### Quick facts\n\n")
 		for _, f := range facts {
@@ -94,9 +111,42 @@ func extractFacts(root *goquery.Selection) []fact {
 }
 
 type readWriter struct {
-	b       strings.Builder
-	width   int
-	missing int
+	b            strings.Builder
+	width        int
+	missing      int
+	linkMarkers  bool
+	linkSelected int
+	linkIndex    func(string) (int, bool)
+}
+
+func makeLinkIndex(links []model.Link) func(string) (int, bool) {
+	bySlug := make(map[string]int)
+	byTitle := make(map[string]int)
+	for i, l := range links {
+		if l.TargetSlug != "" {
+			bySlug[l.TargetSlug] = i
+		}
+		byTitle[strings.ToLower(l.TargetTitle)] = i
+	}
+	return func(href string) (int, bool) {
+		if strings.HasPrefix(href, "/wiki/") {
+			slug, err := url.PathUnescape(strings.TrimPrefix(href, "/wiki/"))
+			if err != nil {
+				return 0, false
+			}
+			i, ok := bySlug[slug]
+			return i, ok
+		}
+		if strings.HasPrefix(href, "/missing?") {
+			u, err := url.Parse(href)
+			if err != nil {
+				return 0, false
+			}
+			i, ok := byTitle[strings.ToLower(u.Query().Get("title"))]
+			return i, ok
+		}
+		return 0, false
+	}
 }
 
 func walkReadable(n *html.Node, rw *readWriter) {
@@ -170,9 +220,27 @@ func walkReadable(n *html.Node, rw *readWriter) {
 		if text == "" {
 			return
 		}
-		if strings.HasPrefix(href, "/missing") {
-			rw.b.WriteString(text + "†")
+		missing := strings.HasPrefix(href, "/missing")
+		if missing {
 			rw.missing++
+		}
+		if rw.linkMarkers && rw.linkIndex != nil {
+			if idx, ok := rw.linkIndex(href); ok {
+				label := "**" + text + "**"
+				if missing {
+					label += "†"
+				}
+				marker := fmt.Sprintf(" [%d]", idx+1)
+				if idx == rw.linkSelected {
+					marker = " ▶"
+				}
+				rw.b.WriteString(label + marker)
+				rw.linkSpace(n)
+				return
+			}
+		}
+		if missing {
+			rw.b.WriteString(text + "†")
 			rw.linkSpace(n)
 			return
 		}

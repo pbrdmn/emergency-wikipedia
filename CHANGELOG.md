@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-01
+
+### Added
+
+- TUI inline link-navigation mode on `l`.
+- Links are numbered and bolded in the article; the selected link is marked with
+  `▶`.
+- `j/k` or arrow keys step through links while preserving page context.
+- `Enter` opens the selected link; missing links explain how to use the list.
+- `L` retains the existing searchable/filterable link picker.
+- Tests for inline link markers and TUI link-mode navigation.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
