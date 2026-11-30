@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-01
+
+### Added
+
+- Web missing-page fetch button now shows a loading indicator and disables itself
+  while fetching.
+- HTMX fetch redirects have a JavaScript fallback.
+- Fetch start/success/failure logging on the server.
+- `wiki serve --log-requests` request logging.
+- Fetch timeout and request-detached execution so refreshing the page does not
+  abort an in-flight fetch.
+- `wiki fetch` interactive choice `0` caches all displayed search results.
+- `wiki fetch --all` non-interactive fetch-all mode.
+- Fetch-all progress, skip-cached behavior, failure summary and first-article
+  display.
+
+### Fixed
+
+- Web fetch success now reliably opens the cached article.
+- Fetch errors are shown inline instead of leaving the page unchanged.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
