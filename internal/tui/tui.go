@@ -34,6 +34,7 @@ const (
 	screenHistory
 	screenLinks
 	screenHelp
+	screenTOC
 )
 
 type Fetcher func(context.Context, string) (appmodel.Article, error)
@@ -79,6 +80,7 @@ type model struct {
 	jobActive   bool
 	linkMode    bool
 	linkModeIdx int
+	rendered    string
 }
 
 type statsMsg struct {
@@ -290,6 +292,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateListScreen(msg)
 		case screenLinks:
 			return m.updateLinksScreen(msg)
+		case screenTOC:
+			return m.updateTOCScreen(msg)
 		case screenHelp:
 			if msg.String() == "q" || msg.String() == "esc" || msg.String() == "?" || msg.String() == "enter" {
 				m.screen = m.prev
@@ -421,6 +425,15 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.input.Blur()
 		}
+		return m, nil
+	case "t":
+		if len(m.article.TOC) == 0 {
+			m.status = "No sections found"
+			return m, nil
+		}
+		m.prev = screenArticle
+		m.screen = screenTOC
+		m.selected = 0
 		return m, nil
 	case "b":
 		on, err := m.lib.ToggleBookmark(m.ctx, m.article.Article.ID)
@@ -558,6 +571,70 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd
+}
+
+func (m model) updateTOCScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.article.TOC)
+	switch msg.String() {
+	case "q", "esc", "h":
+		m.screen = screenArticle
+		return m, nil
+	case "up", "k":
+		m.selected--
+		if m.selected < 0 {
+			m.selected = max(0, n-1)
+		}
+	case "down", "j":
+		m.selected++
+		if m.selected >= n {
+			m.selected = 0
+		}
+	case "enter":
+		if n == 0 {
+			return m, nil
+		}
+		h := m.article.TOC[m.selected]
+		off := 0
+		found := false
+		for i, line := range strings.Split(m.rendered, "\n") {
+			if strings.TrimSpace(stripANSI(line)) == strings.TrimSpace(h.Text) {
+				off = i
+				found = true
+				break
+			}
+		}
+		m.screen = screenArticle
+		if found {
+			m.viewport.SetYOffset(max(0, off-2))
+			m.status = "Jumped to " + h.Text
+		} else {
+			m.status = "Could not locate section " + h.Text
+		}
+		return m, nil
+	case "?":
+		m.prev = m.screen
+		m.screen = screenHelp
+	}
+	return m, nil
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	inEscape := false
+	for _, r := range s {
+		if r == '\x1b' {
+			inEscape = true
+			continue
+		}
+		if inEscape {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				inEscape = false
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (m model) updateLinkMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -909,6 +986,7 @@ func (m *model) renderArticle() {
 		}
 	}
 	content := header + img.String() + out
+	m.rendered = content
 	m.viewport.SetContent(content)
 	if m.linkMode {
 		for i, line := range strings.Split(content, "\n") {
@@ -963,6 +1041,8 @@ func (m model) View() string {
 		b.WriteString(m.viewHistory())
 	case screenLinks:
 		b.WriteString(m.viewLinks())
+	case screenTOC:
+		b.WriteString(m.viewTOC())
 	case screenHelp:
 		b.WriteString(m.viewHelp())
 	}
@@ -1084,6 +1164,29 @@ func (m model) viewHistory() string {
 	return b.String()
 }
 
+func (m model) viewTOC() string {
+	var b strings.Builder
+	b.WriteString("  Contents\n\n")
+	if len(m.article.TOC) == 0 {
+		b.WriteString("  No sections found.\n")
+		return b.String()
+	}
+	perPage := listPageSize(m.termHeight(), m.status != "", true)
+	start, end := visibleWindow(len(m.article.TOC), m.selected, perPage)
+	for i := start; i < end; i++ {
+		h := m.article.TOC[i]
+		label := strings.Repeat("  ", max(0, h.Level-2)) + h.Text
+		label = truncate(label, max(20, m.termWidth()-10))
+		if i == m.selected {
+			label = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + label)
+		} else {
+			label = "   " + label
+		}
+		b.WriteString(label + "\n")
+	}
+	return b.String()
+}
+
 func (m model) viewLinks() string {
 	var b strings.Builder
 	internal := 0
@@ -1164,6 +1267,7 @@ func (m model) viewHelp() string {
   l / enter    open selected item
   l            highlight and step through links in context
   L            open the link list
+  t            table of contents
   space        page down
   shift+space  page up (B also works in terminals without shift+space)
   ctrl+d/u     half-page scroll
@@ -1189,7 +1293,7 @@ func (m model) hints() string {
 	case screenHome, screenResults:
 		return "s search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
-		return "s search · j/k scroll · l inline links · L list · i image · h back · ctrl+q quit"
+		return "s search · j/k scroll · t toc · l links · L list · i image · h back · ctrl+q quit"
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:

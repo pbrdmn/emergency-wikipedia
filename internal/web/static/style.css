@@ -180,6 +180,7 @@ pre code { background: none; padding: 0; }
 .article-body sup.reference { font-size: .72em; }
 .article-body ol.references, .article-body .reflist { font-size: .86rem; line-height: 1.5; }
 .article-body .mw-references-columns { column-count: auto; columns: auto; }
+.article-body :target { background: var(--mark); scroll-margin-top: 6rem; }
 .article-body math { font-size: 1.05em; }
 .article-body .navbox, .article-body .metadata, .article-body .catlinks { display: none; }
 .backlinks { max-width: var(--read); margin: 2.5rem auto 0; border-top: 1px solid var(--border); padding-top: 1rem; }

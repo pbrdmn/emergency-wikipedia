@@ -11,6 +11,7 @@ import (
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	appmodel "github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/render"
 )
 
 func isQuit(cmd tea.Cmd) bool {
@@ -227,5 +228,29 @@ func TestInlineLinkMode(t *testing.T) {
 	mm, _ = m.updateArticleScreen(keyRunes("L"))
 	if mm.(model).screen != screenLinks {
 		t.Fatal("L did not open the link list")
+	}
+}
+
+func TestTOCJump(t *testing.T) {
+	m := model{
+		screen: screenArticle,
+		article: library.ArticleView{Article: appmodel.Article{ID: 1, Title: "Test"}, TOC: []render.Heading{
+			{Level: 2, ID: "one", Text: "One"},
+			{Level: 2, ID: "two", Text: "Two"},
+		}},
+		rendered: "\nTitle\n\nOne\n\nbody\n\nTwo\n\nbody",
+	}
+	m.viewport.Width = 80
+	m.viewport.Height = 10
+	m.viewport.SetContent("line0\nline1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nline11")
+	mm, _ := m.updateArticleScreen(keyRunes("t"))
+	m = mm.(model)
+	if m.screen != screenTOC {
+		t.Fatal("t did not open TOC")
+	}
+	mm, _ = m.updateTOCScreen(keyRunes("enter"))
+	m = mm.(model)
+	if m.screen != screenArticle || m.viewport.YOffset == 0 {
+		t.Fatalf("TOC jump failed: screen=%d offset=%d", m.screen, m.viewport.YOffset)
 	}
 }
