@@ -106,6 +106,7 @@ type Server struct {
 	logger      *log.Logger
 	logRequests bool
 	csrf        string
+	token       string
 	pages       map[string]*template.Template
 	partials    *template.Template
 }
@@ -166,11 +167,82 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /about", s.about)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
+	mux.HandleFunc("GET /api/stats", s.apiStats)
+	mux.HandleFunc("GET /manifest.webmanifest", s.manifest)
+	mux.HandleFunc("GET /sw.js", s.serviceWorker)
 	var handler http.Handler = mux
 	if s.logRequests {
 		handler = s.requestLogger(handler)
 	}
+	handler = s.auth(handler)
 	return securityHeaders(handler)
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.token == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/static/"),
+			r.URL.Path == "/manifest.webmanifest",
+			r.URL.Path == "/sw.js",
+			r.URL.Path == "/healthz":
+			next.ServeHTTP(w, r)
+			return
+		}
+		got := ""
+		if c, err := r.Cookie("wiki_token"); err == nil {
+			got = c.Value
+		}
+		if got == "" {
+			got = r.URL.Query().Get("token")
+		}
+		if got == "" {
+			auth := r.Header.Get("Authorization")
+			if strings.HasPrefix(auth, "Bearer ") {
+				got = strings.TrimPrefix(auth, "Bearer ")
+			}
+		}
+		if len(got) == len(s.token) && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1 {
+			if r.URL.Query().Get("token") != "" {
+				http.SetCookie(w, &http.Cookie{Name: "wiki_token", Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 3600})
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="wiki"`)
+		http.Error(w, "Unauthorized: append ?token=... or set the wiki_token cookie", http.StatusUnauthorized)
+	})
+}
+
+func (s *Server) apiStats(w http.ResponseWriter, r *http.Request) {
+	st, err := s.lib.Stats(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	running, _ := s.lib.Store.CountRunningJobs(r.Context())
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"edition": st.Edition, "articles": st.Articles, "words": st.Words,
+		"links": st.Links, "resolved_links": st.Resolved, "bookmarks": st.Bookmarks,
+		"running_jobs": running, "db_bytes": st.DBBytes, "version": version.Version,
+	})
+}
+
+func (s *Server) manifest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/manifest+json")
+	_, _ = w.Write([]byte(`{"name":"Emergency Wikipedia","short_name":"Wiki","start_url":"/","display":"standalone","background_color":"#f8f7f4","theme_color":"#7a1f1f","icons":[{"src":"/static/favicon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}`))
+}
+
+func (s *Server) serviceWorker(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript")
+	w.Header().Set("Service-Worker-Allowed", "/")
+	_, _ = w.Write([]byte(`const CACHE="wiki-shell-v1";
+self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(["/static/style.css","/static/app.js","/static/favicon.svg"]))));
+self.addEventListener("fetch",e=>{if(e.request.method!=="GET")return;e.respondWith(fetch(e.request).then(r=>{const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return r}).catch(()=>caches.match(e.request).then(r=>r||caches.match("/"))))});`))
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -772,12 +844,13 @@ func (s *Server) requestLogger(next http.Handler) http.Handler {
 }
 
 // Run starts the HTTP server and blocks until the context is cancelled.
-func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobManager, addr string, logRequests bool) error {
+func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobManager, addr, token string, logRequests bool) error {
 	s, err := New(lib, fetcher, jobs)
 	if err != nil {
 		return err
 	}
 	s.logRequests = logRequests
+	s.token = token
 	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

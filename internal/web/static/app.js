@@ -57,6 +57,10 @@
     }
   });
 
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
   if (window.htmx) {
     htmx.config.allowEval = false;
     document.addEventListener("htmx:afterRequest", (e) => {

@@ -427,3 +427,66 @@ func TestJobTimingAndStale(t *testing.T) {
 		t.Fatal("4-minute-old running job should be stale")
 	}
 }
+
+func TestAuthToken(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(library.New(st, "en"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.token = "secret"
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", resp.StatusCode)
+	}
+	resp, err = client.Get(ts.URL + "/?token=secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("token status = %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/stats", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bearer status = %d", resp.StatusCode)
+	}
+	// Static and PWA assets stay public.
+	code, _ := get(t, ts.URL+"/static/style.css")
+	if code != 200 {
+		t.Fatalf("static status = %d", code)
+	}
+}
+
+func TestPWARoutesAndStats(t *testing.T) {
+	ts, _ := testServer(t, nil)
+	for _, u := range []string{"/manifest.webmanifest", "/sw.js", "/api/stats"} {
+		code, body := get(t, ts.URL+u)
+		if code != 200 {
+			t.Errorf("%s status = %d", u, code)
+		}
+		if u == "/manifest.webmanifest" && !strings.Contains(body, "Emergency Wikipedia") {
+			t.Error("manifest missing name")
+		}
+		if u == "/api/stats" && !strings.Contains(body, `"articles"`) {
+			t.Error("stats JSON missing articles")
+		}
+	}
+}

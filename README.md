@@ -136,6 +136,19 @@ finishes, link targets and backlinks are refreshed automatically.
 The web article page has a matching **Fetch missing links** button. It opens a
 background job page with a live progress bar.
 
+The web UI includes a PWA manifest and service worker for installable/offline
+shell behavior. `GET /api/stats` exposes a small JSON summary.
+
+For access beyond localhost, require a token:
+
+```bash
+wiki serve --addr 0.0.0.0:8080 --token secret
+# or set WIKI_TOKEN
+```
+
+The first request can authenticate with `?token=secret`, which sets a
+`wiki_token` cookie. Bearer-token requests are also supported.
+
 The web footer shows the number of running jobs and links to `/jobs`, which lists
 running and recent background jobs with source article, progress, rate/ETA and
 last-update time. Stale jobs are marked interrupted. Interrupted jobs can be
@@ -156,7 +169,7 @@ re-downloading article HTML. It also works for libraries imported from Kiwix.
 ```bash
 wiki                      # TUI
 wiki serve                # web UI
-wiki serve --addr 0.0.0.0:8080 --open=false
+wiki serve --addr 0.0.0.0:8080 --token secret --open=false
 wiki tui
 ```
 

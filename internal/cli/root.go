@@ -879,7 +879,7 @@ func newRandomCmd() *cobra.Command {
 }
 
 func newServeCmd() *cobra.Command {
-	var addr string
+	var addr, token string
 	var open, logRequests bool
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -906,12 +906,16 @@ func newServeCmd() *cobra.Command {
 			mgr := jobs.New(a.st, func(ctx context.Context, title string) (model.Article, error) {
 				return ing.FetchTitleNoResolve(ctx, title, 0)
 			}, log.Default())
-			return web.Run(ctx, a.lib, fetcher, mgr, addr, logRequests)
+			if token == "" {
+				token = os.Getenv("WIKI_TOKEN")
+			}
+			return web.Run(ctx, a.lib, fetcher, mgr, addr, token, logRequests)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
 	cmd.Flags().BoolVar(&open, "open", true, "open the browser")
 	cmd.Flags().BoolVar(&logRequests, "log-requests", false, "log every HTTP request")
+	cmd.Flags().StringVar(&token, "token", "", "require this token for non-static web access (or set WIKI_TOKEN)")
 	return cmd
 }
 
