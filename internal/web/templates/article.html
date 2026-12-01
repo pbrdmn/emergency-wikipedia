@@ -47,6 +47,15 @@
     </div>
   </div>
 
+  {{if and .Related (not .Print)}}
+  <section class="backlinks related">
+    <h2>Related articles</h2>
+    <ul class="compact-list">
+      {{range .Related}}<li><a href="/wiki/{{.Slug}}">{{.Title}}</a></li>{{end}}
+    </ul>
+  </section>
+  {{end}}
+
   {{if and .Backlinks (not .Print)}}
   <section class="backlinks">
     <h2>Linked from</h2>

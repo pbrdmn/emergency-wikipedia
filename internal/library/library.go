@@ -30,6 +30,7 @@ type ArticleView struct {
 	Article    model.Article
 	TOC        []render.Heading
 	Backlinks  []model.Backlink
+	Related    []model.Backlink
 	Bookmarked bool
 	HasImage   bool
 }
@@ -75,7 +76,8 @@ func (l *Library) view(ctx context.Context, a model.Article) (ArticleView, error
 	if err != nil {
 		return ArticleView{}, err
 	}
-	return ArticleView{Article: a, TOC: render.ExtractTOC(a.HTML), Backlinks: bl, Bookmarked: bm, HasImage: len(a.Image) > 0}, nil
+	related, _ := l.Store.RelatedArticles(ctx, a.ID, 8)
+	return ArticleView{Article: a, TOC: render.ExtractTOC(a.HTML), Backlinks: bl, Related: related, Bookmarked: bm, HasImage: len(a.Image) > 0}, nil
 }
 
 func (l *Library) Search(ctx context.Context, q string, limit, offset int) ([]model.SearchResult, error) {

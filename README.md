@@ -242,10 +242,14 @@ browser. Use the browser's print dialog for PDF or paper output.
 
 ```bash
 wiki bookmark add "Black hole"
+wiki bookmark add "Sepsis" --folder "Emergency medicine" --note "Check antibiotics"
 wiki bookmark list
 wiki bookmark remove "Black hole"
 wiki history
 ```
+
+The web reader restores your previous scroll position, shows citation previews,
+and lists related articles based on shared links.
 
 ### Kiwix ZIM
 

@@ -762,6 +762,7 @@ func newPrintCmd() *cobra.Command {
 
 func newBookmarkCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "bookmark", Short: "Manage bookmarks"}
+	var folder, note string
 	add := &cobra.Command{
 		Use:   "add TITLE",
 		Short: "Bookmark an article",
@@ -776,14 +777,14 @@ func newBookmarkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			on, err := a.lib.ToggleBookmark(context.Background(), v.Article.ID)
-			if err != nil {
+			if err := a.st.SetBookmark(context.Background(), v.Article.ID, folder, note); err != nil {
 				return err
 			}
-			if !on {
-				on, _ = a.lib.ToggleBookmark(context.Background(), v.Article.ID)
+			fmt.Printf("Bookmarked %s", v.Article.Title)
+			if folder != "" {
+				fmt.Printf(" in %s", folder)
 			}
-			fmt.Printf("Bookmarked %s\n", v.Article.Title)
+			fmt.Println()
 			return nil
 		},
 	}
@@ -801,12 +802,8 @@ func newBookmarkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			on, err := a.lib.ToggleBookmark(context.Background(), v.Article.ID)
-			if err != nil {
+			if err := a.st.RemoveBookmark(context.Background(), v.Article.ID); err != nil {
 				return err
-			}
-			if on {
-				_, _ = a.lib.ToggleBookmark(context.Background(), v.Article.ID)
 			}
 			fmt.Printf("Removed bookmark for %s\n", v.Article.Title)
 			return nil
@@ -826,11 +823,20 @@ func newBookmarkCmd() *cobra.Command {
 				return err
 			}
 			for _, b := range bm {
-				fmt.Printf("%s  /wiki/%s\n", b.Title, b.Slug)
+				extra := ""
+				if b.Folder != "" {
+					extra += " [" + b.Folder + "]"
+				}
+				if b.Note != "" {
+					extra += " — " + b.Note
+				}
+				fmt.Printf("%s%s  /wiki/%s\n", b.Title, extra, b.Slug)
 			}
 			return nil
 		},
 	}
+	add.Flags().StringVar(&folder, "folder", "", "bookmark folder")
+	add.Flags().StringVar(&note, "note", "", "bookmark note")
 	cmd.AddCommand(add, remove, list)
 	return cmd
 }

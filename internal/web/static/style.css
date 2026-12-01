@@ -207,6 +207,8 @@ pre code { background: none; padding: 0; }
   animation: wikispin .8s linear infinite;
 }
 @keyframes wikispin { to { transform: rotate(360deg); } }
+.citation-popover { position: absolute; z-index: 40; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: .5rem; box-shadow: var(--shadow); padding: .7rem .8rem; font-size: .82rem; line-height: 1.45; }
+.citation-popover a { display: block; margin-top: .45rem; font-weight: 600; }
 .job-progress { height: .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 1rem 0; }
 .job-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
 .job-progress.small { height: .4rem; margin: .35rem 0 0; max-width: 420px; }

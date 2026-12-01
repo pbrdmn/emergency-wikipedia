@@ -6,7 +6,7 @@
     {{range .Bookmarks}}
     <li>
       <div class="result-title"><a href="/wiki/{{.Slug}}">{{.Title}}</a></div>
-      <div class="result-meta">Saved {{.CreatedAt}} · {{.WordCount}} words</div>
+      <div class="result-meta">{{if .Folder}}[{{.Folder}}] · {{end}}Saved {{.CreatedAt}} · {{.WordCount}} words{{if .Note}} · {{.Note}}{{end}}</div>
     </li>
     {{end}}
   </ol>

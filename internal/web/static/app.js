@@ -86,3 +86,53 @@
     }
   });
 })();
+
+(function () {
+  const article = document.querySelector(".article-body");
+  if (article) {
+    const key = "wiki-scroll:" + location.pathname;
+    const saved = parseInt(localStorage.getItem(key) || "0", 10);
+    if (saved > 0) setTimeout(() => window.scrollTo(0, saved), 60);
+    let timer;
+    window.addEventListener("scroll", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => localStorage.setItem(key, String(window.scrollY)), 150);
+    }, { passive: true });
+  }
+
+  function closeCitation() {
+    const old = document.querySelector(".citation-popover");
+    if (old) old.remove();
+  }
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest('a[href^="#cite_note-"]');
+    if (!link) {
+      if (!e.target.closest(".citation-popover")) closeCitation();
+      return;
+    }
+    const id = decodeURIComponent(link.getAttribute("href").slice(1));
+    const target = document.getElementById(id);
+    if (!target) return;
+    e.preventDefault();
+    closeCitation();
+    const pop = document.createElement("div");
+    pop.className = "citation-popover";
+    const text = document.createElement("div");
+    text.textContent = target.textContent.replace(/\s+/g, " ").trim();
+    const go = document.createElement("a");
+    go.href = "#" + id;
+    go.textContent = "Go to reference";
+    go.addEventListener("click", closeCitation);
+    pop.appendChild(text);
+    pop.appendChild(go);
+    document.body.appendChild(pop);
+    const r = link.getBoundingClientRect();
+    const width = Math.min(420, window.innerWidth - 32);
+    pop.style.width = width + "px";
+    pop.style.left = Math.max(16, Math.min(r.left, window.innerWidth - width - 16)) + "px";
+    pop.style.top = (window.scrollY + r.bottom + 8) + "px";
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeCitation();
+  });
+})();

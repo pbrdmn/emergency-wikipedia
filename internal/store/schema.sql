@@ -58,6 +58,7 @@ CREATE INDEX IF NOT EXISTS links_title_idx ON links(target_title COLLATE NOCASE)
 CREATE TABLE IF NOT EXISTS bookmarks (
     article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
     note       TEXT NOT NULL DEFAULT '',
+    folder     TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 

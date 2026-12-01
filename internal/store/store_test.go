@@ -351,3 +351,35 @@ func TestSearchFiltersAndHistory(t *testing.T) {
 		t.Fatalf("recent searches: %#v %v", recent, err)
 	}
 }
+
+func TestRelatedArticlesAndBookmarkMetadata(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "related.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	mk := func(title, slug string) *model.Article {
+		return &model.Article{EditionID: ed.ID, Title: title, Slug: slug,
+			HTML: `<div class="mw-parser-output"><p>` + title + `</p></div>`, Text: title, Active: true,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+	}
+	target := mk("Shared Target", "shared-target")
+	tid, _ := st.UpsertArticle(ctx, ed.ID, target, nil)
+	aID, _ := st.UpsertArticle(ctx, ed.ID, mk("Article A", "article-a"), []model.Link{{TargetTitle: "Shared Target"}})
+	st.UpsertArticle(ctx, ed.ID, mk("Article B", "article-b"), []model.Link{{TargetTitle: "Shared Target"}})
+	st.ResolveLinks(ctx, ed.ID)
+	related, err := st.RelatedArticles(ctx, aID, 5)
+	if err != nil || len(related) != 1 || related[0].Title != "Article B" {
+		t.Fatalf("related: %#v %v", related, err)
+	}
+	if err := st.SetBookmark(ctx, aID, "Emergency", "Check this"); err != nil {
+		t.Fatal(err)
+	}
+	bm, err := st.Bookmarks(ctx)
+	if err != nil || len(bm) != 1 || bm[0].Folder != "Emergency" || bm[0].Note != "Check this" {
+		t.Fatalf("bookmark metadata: %#v %v", bm, err)
+	}
+	_ = tid
+}

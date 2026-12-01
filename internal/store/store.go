@@ -93,6 +93,9 @@ func (s *Store) migrate() error {
 			}
 		}
 	}
+	if !s.hasColumn("bookmarks", "folder") {
+		_, _ = s.db.Exec(`ALTER TABLE bookmarks ADD COLUMN folder TEXT NOT NULL DEFAULT ''`)
+	}
 	_, _ = s.db.Exec(`PRAGMA user_version = 6`)
 	return nil
 }
@@ -784,12 +787,56 @@ func (s *Store) IsBookmarked(ctx context.Context, articleID int64) (bool, error)
 type Bookmark struct {
 	model.SearchResult
 	CreatedAt string
+	Folder    string
+	Note      string
+}
+
+func (s *Store) SetBookmark(ctx context.Context, articleID int64, folder, note string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bookmarks(article_id,note,folder,created_at) VALUES(?,?,?,?)
+		ON CONFLICT(article_id) DO UPDATE SET note=excluded.note, folder=excluded.folder`, articleID, note, folder, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) RemoveBookmark(ctx context.Context, articleID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE article_id=?`, articleID)
+	return err
+}
+
+func (s *Store) RelatedArticles(ctx context.Context, articleID int64, limit int) ([]model.Backlink, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id,a.title,a.slug,count(*) AS overlap
+		FROM links l
+		JOIN links l2 ON l2.target_id=l.target_id
+		JOIN articles a ON a.id=l2.source_id
+		WHERE l.source_id=? AND l.target_id IS NOT NULL AND a.id<>? AND a.active=1
+		GROUP BY a.id ORDER BY overlap DESC, a.rank=0, a.rank, a.title LIMIT ?`, articleID, articleID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Backlink
+	for rows.Next() {
+		var b model.Backlink
+		var overlap int
+		if err := rows.Scan(&b.ID, &b.Title, &b.Slug, &overlap); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Bookmarks(ctx context.Context) ([]Bookmark, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id,a.title,a.slug,a.word_count,b.created_at FROM bookmarks b
-		JOIN articles a ON a.id=b.article_id ORDER BY b.created_at DESC`)
+		SELECT a.id,a.title,a.slug,a.word_count,b.created_at,b.folder,b.note FROM bookmarks b
+		JOIN articles a ON a.id=b.article_id ORDER BY b.folder, b.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -797,7 +844,7 @@ func (s *Store) Bookmarks(ctx context.Context) ([]Bookmark, error) {
 	var out []Bookmark
 	for rows.Next() {
 		var b Bookmark
-		if err := rows.Scan(&b.ID, &b.Title, &b.Slug, &b.WordCount, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.Title, &b.Slug, &b.WordCount, &b.CreatedAt, &b.Folder, &b.Note); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

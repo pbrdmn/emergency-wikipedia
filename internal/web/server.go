@@ -54,6 +54,7 @@ type pageData struct {
 		Text  string
 	}
 	Backlinks        []model.Backlink
+	Related          []model.Backlink
 	Bookmarked       bool
 	Print            bool
 	HasImage         bool
@@ -344,6 +345,7 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 	d.Title = v.Article.Title
 	d.Article = v.Article
 	d.Backlinks = v.Backlinks
+	d.Related = v.Related
 	d.Bookmarked = v.Bookmarked
 	d.HasImage = v.HasImage
 	d.Print = printMode
