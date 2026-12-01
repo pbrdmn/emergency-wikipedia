@@ -37,7 +37,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "collections", "collection"}
 
 type pageData struct {
 	Title     string
@@ -74,6 +74,9 @@ type pageData struct {
 	RunningJobs      int
 	Jobs             []jobView
 	Emergency        []emergencyTopic
+	Collections      []model.Collection
+	Collection       model.Collection
+	CollectionItems  []model.SearchResult
 	RecentSearches   []string
 	JobUpdatedAgo    string
 	JobRate          string
@@ -133,7 +136,8 @@ func New(lib *library.Library, fetcher Fetcher, jobs JobManager) (*Server, error
 		"wikiURL": func(title string) string {
 			return "https://en.wikipedia.org/wiki/" + url.PathEscape(strings.ReplaceAll(title, " ", "_"))
 		},
-		"lower": strings.ToLower,
+		"lower":      strings.ToLower,
+		"pathEscape": url.PathEscape,
 	}
 	s := &Server{lib: lib, fetcher: fetcher, jobs: jobs, logger: log.Default(), csrf: newCSRFToken(), pages: make(map[string]*template.Template)}
 	for _, name := range pageNames {
@@ -163,6 +167,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /emergency", s.emergency)
+	mux.HandleFunc("GET /collections", s.collectionsPage)
+	mux.HandleFunc("POST /collections/add", s.addToCollection)
+	mux.HandleFunc("GET /collections/{name}", s.collectionPage)
+	mux.HandleFunc("POST /collections/{name}/delete", s.deleteCollection)
+	mux.HandleFunc("POST /collections/{name}/remove", s.removeFromCollection)
+	mux.HandleFunc("GET /collections/{name}/export/{format}", s.exportCollection)
 	mux.HandleFunc("GET /jobs", s.jobsPage)
 	mux.HandleFunc("POST /jobs/{id}/delete", s.deleteJob)
 	mux.HandleFunc("POST /jobs/{id}/resume", s.resumeJob)
@@ -358,6 +368,7 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 	d.Bookmarked = v.Bookmarked
 	d.HasImage = v.HasImage
 	d.Print = printMode
+	d.Collections, _ = s.lib.Store.Collections(ctx)
 	if !printMode && s.jobs != nil {
 		if links, err := s.lib.Store.OutgoingLinks(ctx, v.Article.ID); err == nil {
 			for _, l := range links {
@@ -607,6 +618,104 @@ func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
+}
+
+func (s *Server) collectionsPage(w http.ResponseWriter, r *http.Request) {
+	d := s.baseData(r.Context())
+	d.Title = "Collections"
+	d.Collections, _ = s.lib.Store.Collections(r.Context())
+	s.render(w, "collections", d)
+}
+
+func (s *Server) collectionPage(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	ctx := r.Context()
+	cs, _ := s.lib.Store.Collections(ctx)
+	var found model.Collection
+	for _, c := range cs {
+		if c.Name == name {
+			found = c
+			break
+		}
+	}
+	if found.ID == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	d := s.baseData(ctx)
+	d.Title = name
+	d.Collection = found
+	d.CollectionItems, _ = s.lib.Store.CollectionItems(ctx, name)
+	s.render(w, "collection", d)
+}
+
+func (s *Server) addToCollection(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)
+	name := strings.TrimSpace(r.FormValue("name"))
+	if err != nil || articleID <= 0 || name == "" {
+		http.Error(w, "invalid collection request", http.StatusBadRequest)
+		return
+	}
+	if err := s.lib.Store.AddToCollection(r.Context(), name, articleID); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/collections/"+url.PathEscape(name), http.StatusSeeOther)
+}
+
+func (s *Server) deleteCollection(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	name := r.PathValue("name")
+	if err := s.lib.Store.DeleteCollection(r.Context(), name); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/collections", http.StatusSeeOther)
+}
+
+func (s *Server) removeFromCollection(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)
+	name := r.PathValue("name")
+	if err != nil || articleID <= 0 {
+		http.Error(w, "invalid article", http.StatusBadRequest)
+		return
+	}
+	if err := s.lib.Store.RemoveFromCollection(r.Context(), name, articleID); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/collections/"+url.PathEscape(name), http.StatusSeeOther)
+}
+
+func (s *Server) exportCollection(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	format := r.PathValue("format")
+	data, ext, err := s.lib.ExportCollection(r.Context(), name, format)
+	if err != nil {
+		http.Error(w, err.Error(), 404)
+		return
+	}
+	ct := "text/plain; charset=utf-8"
+	switch ext {
+	case "html":
+		ct = "text/html; charset=utf-8"
+	case "md":
+		ct = "text/markdown; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"."+ext))
+	_, _ = w.Write(data)
 }
 
 func (s *Server) emergency(w http.ResponseWriter, r *http.Request) {

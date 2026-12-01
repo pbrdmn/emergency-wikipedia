@@ -232,6 +232,10 @@ edition. Search result lists are cached in SQLite for offline reuse.
 
 ### Collections
 
+Collections can be managed from the web UI or the CLI. The web article page has
+an “Add to collection” field; `/collections` lists collections, items, exports
+and delete actions.
+
 ```bash
 wiki collection add "Emergency medicine" "Cardiopulmonary resuscitation" "First aid"
 wiki collection list

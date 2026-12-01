@@ -1073,6 +1073,13 @@ func (s *Store) AddToCollection(ctx context.Context, name string, articleID int6
 	return err
 }
 
+func (s *Store) DeleteCollection(ctx context.Context, name string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM collections WHERE name=?`, name)
+	return err
+}
+
 func (s *Store) RemoveFromCollection(ctx context.Context, name string, articleID int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

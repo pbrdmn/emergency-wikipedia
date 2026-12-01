@@ -501,3 +501,34 @@ func TestPWARoutesAndStats(t *testing.T) {
 		}
 	}
 }
+
+func TestWebCollections(t *testing.T) {
+	ts, _ := testServer(t, nil)
+	token := csrfToken(t, ts.URL+"/wiki/test-article")
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm(ts.URL+"/collections/add", url.Values{"article_id": {"1"}, "name": {"Emergency"}, "csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("add status = %d", resp.StatusCode)
+	}
+	code, body := get(t, ts.URL+"/collections")
+	if code != 200 || !strings.Contains(body, "Emergency") {
+		t.Fatalf("collections page: %d %s", code, body)
+	}
+	code, body = get(t, ts.URL+"/collections/Emergency")
+	if code != 200 || !strings.Contains(body, "Test Article") || !strings.Contains(body, "Export Markdown") {
+		t.Fatalf("collection page: %d %s", code, body)
+	}
+	resp, err = client.PostForm(ts.URL+"/collections/Emergency/remove", url.Values{"article_id": {"1"}, "csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	code, body = get(t, ts.URL+"/collections/Emergency")
+	if code != 200 || strings.Contains(body, "Test Article") {
+		t.Fatalf("remove failed: %d %s", code, body)
+	}
+}

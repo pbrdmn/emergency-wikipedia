@@ -1,0 +1,20 @@
+{{define "content"}}
+<section class="prose-page">
+  <div class="section-head"><h1>Collections</h1><span class="muted">{{len .Collections}}</span></div>
+  {{if .Collections}}
+  <div class="collection-grid">
+    {{range .Collections}}
+    <a class="collection-card" href="/collections/{{pathEscape .Name}}">
+      <strong>{{.Name}}</strong>
+      <span>{{.Count}} articles</span>
+    </a>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <h2>No collections yet</h2>
+    <p>Open an article and use “Add to collection”.</p>
+  </div>
+  {{end}}
+</section>
+{{end}}
