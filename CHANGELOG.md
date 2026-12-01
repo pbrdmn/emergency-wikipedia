@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-01
+
+### Added
+
+- Web collection management: list, add, remove, delete and export.
+- EPUB collection export and printable emergency cards.
+- Runtime PWA caching for visited articles/images and bookmark precaching.
+- Image author and license attribution from Wikimedia Commons.
+- TUI in-article search with `Ctrl+F`.
+- Saved searches with `wiki saved add/list/remove`.
+
+### Changed
+
+- Collection pages expose Markdown, HTML and EPUB exports.
+
 ## [0.13.0] - 2026-12-01
 
 ### Added
