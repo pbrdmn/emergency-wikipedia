@@ -196,7 +196,10 @@ Search supports filters:
 title:netflix
 bookmarked:true
 recent:7d
+collection:Emergency
 ```
+
+Searches with no results fall back to typo-tolerant title suggestions.
 
 Recent searches are stored locally and shown on the web/TUI home screen.
 

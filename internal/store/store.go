@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -518,6 +519,74 @@ type SearchFilter struct {
 	TitleOnly  bool
 	Bookmarked bool
 	RecentDays int
+	Collection string
+}
+
+func (s *Store) FuzzyTitles(ctx context.Context, editionID int64, q string, limit int) ([]model.SearchResult, error) {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,slug,word_count FROM articles WHERE edition_id=? AND active=1`, editionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type hit struct {
+		r    model.SearchResult
+		dist int
+	}
+	var hits []hit
+	threshold := len([]rune(q)) / 3
+	if threshold < 2 {
+		threshold = 2
+	}
+	for rows.Next() {
+		var r model.SearchResult
+		if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount); err != nil {
+			return nil, err
+		}
+		d := levenshtein(q, strings.ToLower(r.Title))
+		if d <= threshold {
+			hits = append(hits, hit{r: r, dist: d})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].dist == hits[j].dist {
+			return len(hits[i].r.Title) < len(hits[j].r.Title)
+		}
+		return hits[i].dist < hits[j].dist
+	})
+	if limit <= 0 || limit > len(hits) {
+		limit = len(hits)
+	}
+	out := make([]model.SearchResult, limit)
+	for i := 0; i < limit; i++ {
+		out[i] = hits[i].r
+		out[i].Snippet = "Did you mean: " + out[i].Title
+	}
+	return out, rows.Err()
+}
+
+func levenshtein(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	prev := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ar); i++ {
+		cur := make([]int, len(br)+1)
+		cur[0] = i
+		for j := 1; j <= len(br); j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			cur[j] = min(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(br)]
 }
 
 func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titleQuery string, f SearchFilter, limit, offset int) ([]model.SearchResult, error) {
@@ -534,6 +603,10 @@ func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titl
 		if f.RecentDays > 0 {
 			clauses = append(clauses, "EXISTS(SELECT 1 FROM history h WHERE h.article_id=a.id AND h.last_viewed_at>=?)")
 			args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
+		}
+		if f.Collection != "" {
+			clauses = append(clauses, "EXISTS(SELECT 1 FROM collection_items ci JOIN collections c ON c.id=ci.collection_id WHERE ci.article_id=a.id AND c.name=? COLLATE NOCASE)")
+			args = append(args, f.Collection)
 		}
 		args = append(args, limit, offset)
 		rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,a.title FROM articles a WHERE `+strings.Join(clauses, " AND ")+` ORDER BY length(a.title) LIMIT ? OFFSET ?`, args...)
@@ -564,6 +637,11 @@ func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titl
 		joins += " JOIN history h ON h.article_id=a.id"
 		clauses = append(clauses, "h.last_viewed_at>=?")
 		args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
+	}
+	if f.Collection != "" {
+		joins += " JOIN collection_items ci ON ci.article_id=a.id JOIN collections c ON c.id=ci.collection_id"
+		clauses = append(clauses, "c.name=? COLLATE NOCASE")
+		args = append(args, f.Collection)
 	}
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,

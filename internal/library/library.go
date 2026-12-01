@@ -94,12 +94,15 @@ func (l *Library) Search(ctx context.Context, q string, limit, offset int) ([]mo
 		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(q), limit)
 	}
 	res, err := l.Store.SearchAdvanced(ctx, ed.ID, match, title, store.SearchFilter{
-		TitleOnly: filter.TitleOnly, Bookmarked: filter.Bookmarked, RecentDays: filter.RecentDays,
+		TitleOnly: filter.TitleOnly, Bookmarked: filter.Bookmarked, RecentDays: filter.RecentDays, Collection: filter.Collection,
 	}, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	if len(res) == 0 && offset == 0 && title == "" {
+		if fuzzy, err := l.Store.FuzzyTitles(ctx, ed.ID, strings.TrimSpace(body), limit); err == nil && len(fuzzy) > 0 {
+			return fuzzy, nil
+		}
 		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(body), limit)
 	}
 	_ = l.Store.RecordSearch(ctx, q)

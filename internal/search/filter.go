@@ -9,6 +9,7 @@ type Filter struct {
 	TitleOnly  bool
 	Bookmarked bool
 	RecentDays int
+	Collection string
 }
 
 // ParseFilters extracts supported search operators and returns the remaining
@@ -32,6 +33,11 @@ func ParseFilters(input string) (string, string, Filter) {
 		case strings.HasPrefix(lower, "bookmarked:"):
 			v := strings.ToLower(strings.TrimSpace(field[len("bookmarked:"):]))
 			f.Bookmarked = v == "1" || v == "true" || v == "yes"
+		case strings.HasPrefix(lower, "collection:"):
+			v := strings.TrimSpace(field[len("collection:"):])
+			if v != "" {
+				f.Collection = v
+			}
 		case strings.HasPrefix(lower, "recent:"):
 			v := strings.TrimSpace(field[len("recent:"):])
 			v = strings.TrimSuffix(strings.ToLower(v), "d")

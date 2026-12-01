@@ -383,3 +383,28 @@ func TestRelatedArticlesAndBookmarkMetadata(t *testing.T) {
 	}
 	_ = tid
 }
+
+func TestFuzzyAndCollectionSearch(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "fuzzy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{EditionID: ed.ID, Title: "Netflix", Slug: "netflix",
+		HTML: `<div class="mw-parser-output"><p>Streaming service.</p></div>`, Text: "Streaming service.", Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+	id, _ := st.UpsertArticle(ctx, ed.ID, a, nil)
+	if err := st.AddToCollection(ctx, "Emergency", id); err != nil {
+		t.Fatal(err)
+	}
+	fuzzy, err := st.FuzzyTitles(ctx, ed.ID, "netflx", 5)
+	if err != nil || len(fuzzy) != 1 || fuzzy[0].Title != "Netflix" {
+		t.Fatalf("fuzzy: %#v %v", fuzzy, err)
+	}
+	res, err := st.SearchAdvanced(ctx, ed.ID, `"streaming"`, "", SearchFilter{Collection: "Emergency"}, 5, 0)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("collection search: %#v %v", res, err)
+	}
+}
