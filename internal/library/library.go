@@ -35,7 +35,7 @@ type ArticleView struct {
 }
 
 func (l *Library) Edition(ctx context.Context) (model.Edition, error) {
-	ed, err := l.Store.LatestEdition(ctx)
+	ed, err := l.Store.ActiveEdition(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l.Store.GetOrCreateEdition(ctx, "default", l.Lang, "local", "", "{}")
 	}

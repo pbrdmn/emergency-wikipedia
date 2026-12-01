@@ -237,6 +237,24 @@ The importer supports current ZIM v6 archives with zstd, xz, bzip2 or zlib
 clusters and both old and new namespace schemes. It extracts text HTML only; media
 is ignored in text-only editions.
 
+### Library management
+
+```bash
+wiki backup --out backup.db
+wiki restore backup.db
+wiki pack --out emergency-wikipedia.zip
+wiki unpack emergency-wikipedia.zip
+wiki editions list
+wiki editions use medical
+wiki editions remove old
+wiki prune
+wiki vacuum
+```
+
+`pack` creates a portable zip containing a consistent database snapshot and a
+manifest. Restore/unpack commands refuse to overwrite an existing database
+unless `--force` is passed.
+
 ### Rebuild the search index
 
 ```bash

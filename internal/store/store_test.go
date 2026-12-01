@@ -284,3 +284,34 @@ func TestMigrateImageSourceColumn(t *testing.T) {
 		t.Fatal("image_source column was not restored")
 	}
 }
+
+func TestActiveEditionAndBackup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "lib.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	one, _ := st.GetOrCreateEdition(ctx, "one", "en", "api", "", "{}")
+	if err := st.SetActiveEdition(ctx, one.Name); err != nil {
+		t.Fatal(err)
+	}
+	active, err := st.ActiveEdition(ctx)
+	if err != nil || active.Name != "one" {
+		t.Fatalf("active edition: %#v %v", active, err)
+	}
+	backup := filepath.Join(dir, "backup.db")
+	if err := st.Backup(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st2, err := Open(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	eds, err := st2.ListEditions(ctx)
+	if err != nil || len(eds) != 1 || eds[0].Name != "one" {
+		t.Fatalf("backup editions: %#v %v", eds, err)
+	}
+}

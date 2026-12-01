@@ -183,6 +183,52 @@ func (s *Store) EditionByName(ctx context.Context, name string) (model.Edition, 
 	return scanEdition(row)
 }
 
+func (s *Store) ActiveEdition(ctx context.Context) (model.Edition, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM settings WHERE key='active_edition'`).Scan(&id); err == nil {
+		row := s.db.QueryRowContext(ctx, `SELECT id,name,language,source,source_ref,snapshot_at,created_at,status,article_count,params FROM editions WHERE id=?`, id)
+		if e, err := scanEdition(row); err == nil {
+			return e, nil
+		}
+	}
+	return s.LatestEdition(ctx)
+}
+
+func (s *Store) SetActiveEdition(ctx context.Context, name string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM editions WHERE name=?`, name).Scan(&id); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('active_edition',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, fmt.Sprintf("%d", id))
+	return err
+}
+
+func (s *Store) ListEditions(ctx context.Context) ([]model.Edition, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,language,source,source_ref,snapshot_at,created_at,status,article_count,params FROM editions ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Edition
+	for rows.Next() {
+		e, err := scanEdition(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteEdition(ctx context.Context, name string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM editions WHERE name=?`, name)
+	return err
+}
+
 func (s *Store) LatestEdition(ctx context.Context) (model.Edition, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id,name,language,source,source_ref,snapshot_at,created_at,status,article_count,params FROM editions ORDER BY created_at DESC, id DESC LIMIT 1`)
 	return scanEdition(row)
@@ -915,6 +961,30 @@ func (s *Store) Reindex(ctx context.Context, editionID int64, progress func(done
 		}
 	}
 	return len(ids), nil
+}
+
+func (s *Store) Backup(ctx context.Context, dest string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(dest)
+	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dest)
+	return err
+}
+
+func (s *Store) Vacuum(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `VACUUM`)
+	return err
+}
+
+func (s *Store) DeleteInactiveArticles(ctx context.Context) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM articles WHERE active=0`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *Store) Optimize(ctx context.Context) error {

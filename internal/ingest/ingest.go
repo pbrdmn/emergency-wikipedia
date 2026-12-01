@@ -270,7 +270,7 @@ func (in *Ingester) Update(ctx context.Context, opts Options) (model.Edition, er
 	if opts.Media == "" {
 		opts.Media = "lead"
 	}
-	ed, err := in.Store.LatestEdition(ctx)
+	ed, err := in.Store.ActiveEdition(ctx)
 	if err != nil {
 		return ed, fmt.Errorf("no edition to update; run wiki download first")
 	}
@@ -438,7 +438,7 @@ func assignSlugs(pages []wikiapi.Page, known map[string]string) map[string]strin
 }
 
 func (in *Ingester) DefaultEdition(ctx context.Context) (model.Edition, error) {
-	ed, err := in.Store.LatestEdition(ctx)
+	ed, err := in.Store.ActiveEdition(ctx)
 	if err == nil {
 		return ed, nil
 	}

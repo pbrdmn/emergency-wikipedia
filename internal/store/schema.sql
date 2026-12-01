@@ -135,3 +135,8 @@ CREATE TABLE IF NOT EXISTS collection_items (
     added_at      TEXT NOT NULL,
     PRIMARY KEY (collection_id, article_id)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);

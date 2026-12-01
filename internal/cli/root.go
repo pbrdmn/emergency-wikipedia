@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -106,6 +108,13 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 		newTUICmd(),
 		newStatsCmd(),
 		newDoctorCmd(),
+		newBackupCmd(),
+		newRestoreCmd(),
+		newPackCmd(),
+		newUnpackCmd(),
+		newEditionsCmd(),
+		newPruneCmd(),
+		newVacuumCmd(),
 		newZimCmd(),
 	)
 	return root
@@ -932,6 +941,301 @@ func runTUI(cmd *cobra.Command) error {
 		return ing.FetchTitleNoResolve(ctx, title, 0)
 	}, log.Default())
 	return tui.Run(ctx, a.lib, fetcher, mgr)
+}
+
+func newBackupCmd() *cobra.Command {
+	var out string
+	cmd := &cobra.Command{
+		Use:   "backup",
+		Short: "Write a consistent copy of the library database",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if out == "" {
+				out = a.cfg.DBPath + ".backup"
+			}
+			if err := a.st.Backup(context.Background(), out); err != nil {
+				return err
+			}
+			fmt.Printf("Backup written to %s\n", out)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&out, "out", "o", "", "output path")
+	return cmd
+}
+
+func newRestoreCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "restore FILE",
+		Short: "Restore a database backup",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Default()
+			if err != nil {
+				return err
+			}
+			if db, _ := cmd.Flags().GetString("db"); db != "" {
+				cfg.DBPath = db
+			}
+			if !force {
+				if _, err := os.Stat(cfg.DBPath); err == nil {
+					return fmt.Errorf("database already exists; use --force")
+				}
+			}
+			if err := copyFile(args[0], cfg.DBPath); err != nil {
+				return err
+			}
+			_ = os.Remove(cfg.DBPath + "-wal")
+			_ = os.Remove(cfg.DBPath + "-shm")
+			fmt.Printf("Restored database to %s\n", cfg.DBPath)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing database")
+	return cmd
+}
+
+func newPackCmd() *cobra.Command {
+	var out string
+	cmd := &cobra.Command{
+		Use:   "pack",
+		Short: "Create a portable .zip archive of the library",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if out == "" {
+				out = "emergency-wikipedia.zip"
+			}
+			tmp, err := os.CreateTemp("", "wiki-pack-*.db")
+			if err != nil {
+				return err
+			}
+			tmpPath := tmp.Name()
+			tmp.Close()
+			_ = os.Remove(tmpPath)
+			defer os.Remove(tmpPath)
+			if err := a.st.Backup(context.Background(), tmpPath); err != nil {
+				return err
+			}
+			f, err := os.Create(out)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			zw := zip.NewWriter(f)
+			w, err := zw.Create("library.db")
+			if err != nil {
+				return err
+			}
+			sf, err := os.Open(tmpPath)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(w, sf); err != nil {
+				sf.Close()
+				return err
+			}
+			sf.Close()
+			mw, _ := zw.Create("MANIFEST.json")
+			fmt.Fprintf(mw, "{\n  \"format\": \"emergency-wikipedia\",\n  \"version\": %q,\n  \"created_at\": %q\n}\n", version.Version, time.Now().UTC().Format(time.RFC3339))
+			if err := zw.Close(); err != nil {
+				return err
+			}
+			fmt.Printf("Packed library to %s\n", out)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&out, "out", "o", "", "output zip path")
+	return cmd
+}
+
+func newUnpackCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "unpack FILE.zip",
+		Short: "Restore a portable library archive",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Default()
+			if err != nil {
+				return err
+			}
+			if db, _ := cmd.Flags().GetString("db"); db != "" {
+				cfg.DBPath = db
+			}
+			if !force {
+				if _, err := os.Stat(cfg.DBPath); err == nil {
+					return fmt.Errorf("database already exists; use --force")
+				}
+			}
+			zr, err := zip.OpenReader(args[0])
+			if err != nil {
+				return err
+			}
+			defer zr.Close()
+			for _, zf := range zr.File {
+				if filepath.Base(zf.Name) != "library.db" {
+					continue
+				}
+				rc, err := zf.Open()
+				if err != nil {
+					return err
+				}
+				defer rc.Close()
+				if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o755); err != nil {
+					return err
+				}
+				out, err := os.Create(cfg.DBPath)
+				if err != nil {
+					return err
+				}
+				if _, err := io.Copy(out, rc); err != nil {
+					out.Close()
+					return err
+				}
+				out.Close()
+				_ = os.Remove(cfg.DBPath + "-wal")
+				_ = os.Remove(cfg.DBPath + "-shm")
+				fmt.Printf("Unpacked library to %s\n", cfg.DBPath)
+				return nil
+			}
+			return fmt.Errorf("archive does not contain library.db")
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing database")
+	return cmd
+}
+
+func newEditionsCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "editions", Short: "Manage library editions"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List editions",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			eds, err := a.st.ListEditions(context.Background())
+			if err != nil {
+				return err
+			}
+			active, _ := a.st.ActiveEdition(context.Background())
+			for _, e := range eds {
+				mark := " "
+				if e.ID == active.ID {
+					mark = "*"
+				}
+				fmt.Printf("%s %-20s %-8s %-10s %6d articles  %s\n", mark, e.Name, e.Source, e.Status, e.ArticleCount, e.Language)
+			}
+			return nil
+		},
+	}
+	use := &cobra.Command{
+		Use:   "use NAME",
+		Short: "Make an edition active",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if err := a.st.SetActiveEdition(context.Background(), args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Active edition: %s\n", args[0])
+			return nil
+		},
+	}
+	remove := &cobra.Command{
+		Use:   "remove NAME",
+		Short: "Delete an edition and all of its articles",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if err := a.st.DeleteEdition(context.Background(), args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Removed edition %s\n", args[0])
+			return nil
+		},
+	}
+	cmd.AddCommand(list, use, remove)
+	return cmd
+}
+
+func newPruneCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "prune",
+		Short: "Delete inactive articles and compact the database",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			n, err := a.st.DeleteInactiveArticles(context.Background())
+			if err != nil {
+				return err
+			}
+			if err := a.st.Vacuum(context.Background()); err != nil {
+				return err
+			}
+			fmt.Printf("Pruned %d inactive articles and vacuumed the database.\n", n)
+			return nil
+		},
+	}
+}
+
+func newVacuumCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "vacuum",
+		Short: "Compact the SQLite database",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if err := a.st.Vacuum(context.Background()); err != nil {
+				return err
+			}
+			fmt.Println("Database vacuumed.")
+			return nil
+		},
+	}
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
 }
 
 func newStatsCmd() *cobra.Command {
