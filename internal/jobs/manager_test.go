@@ -96,3 +96,47 @@ func TestDeleteJob(t *testing.T) {
 		t.Fatal("job was not deleted")
 	}
 }
+
+func TestResumeInterrupted(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "resume.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	source := &model.Article{EditionID: ed.ID, Title: "Source", Slug: "source",
+		HTML: `<div class="mw-parser-output"><p>Source</p></div>`, Text: "Source", Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+	sid, _ := st.UpsertArticle(ctx, ed.ID, source, []model.Link{{TargetTitle: "Target"}})
+	job, err := st.CreateJob(ctx, ed.ID, "fetch_links", sid, []string{"Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateJob(ctx, job.ID, "interrupted", 0, 0, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(ctx context.Context, title string) (model.Article, error) {
+		a := &model.Article{EditionID: ed.ID, Title: title, Slug: store.Slugify(title),
+			HTML: `<div class="mw-parser-output"><p>Fetched</p></div>`, Text: "Fetched", Active: true,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+		_, err := st.UpsertArticle(ctx, ed.ID, a, nil)
+		return *a, err
+	}
+	mgr := New(st, fetch, log.Default())
+	if n := mgr.ResumeInterrupted(ctx); n != 1 {
+		t.Fatalf("resumed %d jobs, want 1", n)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := st.GetJob(ctx, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status == "done" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("resumed job did not finish")
+}

@@ -886,7 +886,7 @@ func newRandomCmd() *cobra.Command {
 
 func newServeCmd() *cobra.Command {
 	var addr, token string
-	var open, logRequests bool
+	var open, logRequests, resumeJobs bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Start the web interface",
@@ -915,6 +915,11 @@ func newServeCmd() *cobra.Command {
 			if token == "" {
 				token = os.Getenv("WIKI_TOKEN")
 			}
+			if resumeJobs {
+				if n := mgr.ResumeInterrupted(ctx); n > 0 {
+					log.Printf("resumed %d interrupted jobs", n)
+				}
+			}
 			return web.Run(ctx, a.lib, fetcher, mgr, addr, token, logRequests)
 		},
 	}
@@ -922,6 +927,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&open, "open", true, "open the browser")
 	cmd.Flags().BoolVar(&logRequests, "log-requests", false, "log every HTTP request")
 	cmd.Flags().StringVar(&token, "token", "", "require this token for non-static web access (or set WIKI_TOKEN)")
+	cmd.Flags().BoolVar(&resumeJobs, "resume-jobs", false, "resume interrupted fetch jobs on startup")
 	return cmd
 }
 

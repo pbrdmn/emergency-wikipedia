@@ -26,13 +26,14 @@ type Manager struct {
 
 	mu     sync.Mutex
 	active map[int64]context.CancelFunc
+	sem    chan struct{}
 }
 
 func New(st *store.Store, fetch FetchFunc, logger *log.Logger) *Manager {
 	if logger == nil {
 		logger = log.Default()
 	}
-	m := &Manager{store: st, fetch: fetch, logger: logger, active: make(map[int64]context.CancelFunc)}
+	m := &Manager{store: st, fetch: fetch, logger: logger, active: make(map[int64]context.CancelFunc), sem: make(chan struct{}, 1)}
 	_, _ = st.MarkStaleJobs(context.Background(), time.Now().Add(-3*time.Minute))
 	return m
 }
@@ -130,6 +131,24 @@ func (m *Manager) ResumeJob(ctx context.Context, id int64) (model.Job, error) {
 	return job, nil
 }
 
+// ResumeInterrupted restarts interrupted jobs from persisted progress.
+func (m *Manager) ResumeInterrupted(ctx context.Context) int {
+	jobs, err := m.store.RecentJobs(ctx, 100)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, job := range jobs {
+		if job.Status != "interrupted" || job.Kind != "fetch_links" {
+			continue
+		}
+		if _, err := m.ResumeJob(ctx, job.ID); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *Manager) launchLocked(job model.Job, articleTitle string, start int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.active[job.ID] = cancel
@@ -144,6 +163,23 @@ func (m *Manager) run(parent context.Context, job model.Job, articleTitle string
 		delete(m.active, job.ID)
 		m.mu.Unlock()
 	}()
+	// Serialize network ingestion so multiple jobs do not compete for the API
+	// rate limit or SQLite writer.
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case m.sem <- struct{}{}:
+			goto acquired
+		case <-ctx.Done():
+			_ = m.store.UpdateJob(context.Background(), job.ID, "interrupted", job.Done, job.Failed, ctx.Err().Error())
+			return
+		case <-ticker.C:
+			_ = m.store.UpdateJob(ctx, job.ID, "queued", job.Done, job.Failed, "")
+		}
+	}
+acquired:
+	defer func() { <-m.sem }()
 	titles := m.store.JobTitles(job)
 	if start < 0 {
 		start = 0
