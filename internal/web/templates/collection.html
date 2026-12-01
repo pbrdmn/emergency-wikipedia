@@ -7,6 +7,7 @@
   <div class="button-row left">
     <a class="action-btn" href="/collections/{{pathEscape .Collection.Name}}/export/md">Export Markdown</a>
     <a class="action-btn" href="/collections/{{pathEscape .Collection.Name}}/export/html">Export HTML</a>
+    <a class="action-btn" href="/collections/{{pathEscape .Collection.Name}}/export/epub">Export EPUB</a>
     <form action="/collections/{{pathEscape .Collection.Name}}/delete" method="post">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <button class="action-btn danger" type="submit">Delete collection</button>

@@ -37,7 +37,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "collections", "collection"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "emergency_cards", "collections", "collection"}
 
 type pageData struct {
 	Title     string
@@ -87,6 +87,7 @@ type pageData struct {
 type emergencyTopic struct {
 	Title     string
 	Slug      string
+	Summary   string
 	Available bool
 }
 
@@ -167,6 +168,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /emergency", s.emergency)
+	mux.HandleFunc("GET /emergency/cards", s.emergencyCards)
 	mux.HandleFunc("GET /collections", s.collectionsPage)
 	mux.HandleFunc("POST /collections/add", s.addToCollection)
 	mux.HandleFunc("GET /collections/{name}", s.collectionPage)
@@ -723,6 +725,8 @@ func (s *Server) exportCollection(w http.ResponseWriter, r *http.Request) {
 		ct = "text/html; charset=utf-8"
 	case "md":
 		ct = "text/markdown; charset=utf-8"
+	case "epub":
+		ct = "application/epub+zip"
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"."+ext))
@@ -733,15 +737,30 @@ func (s *Server) emergency(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	d := s.baseData(ctx)
 	d.Title = "Emergency"
+	d.Emergency = s.emergencyTopics(ctx)
+	s.render(w, "emergency", d)
+}
+
+func (s *Server) emergencyCards(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	d := s.baseData(ctx)
+	d.Title = "Emergency cards"
+	d.Emergency = s.emergencyTopics(ctx)
+	s.render(w, "emergency_cards", d)
+}
+
+func (s *Server) emergencyTopics(ctx context.Context) []emergencyTopic {
+	var out []emergencyTopic
 	for _, title := range presets.Emergency {
 		topic := emergencyTopic{Title: title}
 		if a, err := s.lib.Store.GetArticleByTitle(ctx, title); err == nil {
 			topic.Available = true
 			topic.Slug = a.Slug
+			topic.Summary = a.Summary
 		}
-		d.Emergency = append(d.Emergency, topic)
+		out = append(out, topic)
 	}
-	s.render(w, "emergency", d)
+	return out
 }
 
 func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {

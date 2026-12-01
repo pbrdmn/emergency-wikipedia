@@ -630,7 +630,7 @@ func newExportCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&format, "format", "md", "html, md or txt")
+	cmd.Flags().StringVar(&format, "format", "md", "html, md, txt or epub")
 	cmd.Flags().StringVarP(&out, "out", "o", "", "output path (default stdout)")
 	cmd.Flags().StringVar(&collection, "collection", "", "export a named collection")
 	return cmd

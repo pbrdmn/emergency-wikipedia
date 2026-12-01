@@ -33,6 +33,9 @@ func RenderCollection(name string, articles []model.Article, format string) ([]b
 			b.WriteString("\n\n")
 		}
 		return []byte(b.String()), "txt", nil
+	case "epub":
+		data, err := RenderEPUB(name, articles)
+		return data, "epub", err
 	case "html", "htm":
 		var b strings.Builder
 		b.WriteString(`<!doctype html><html><head><meta charset="utf-8"><title>`)

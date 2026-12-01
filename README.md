@@ -169,7 +169,8 @@ resumed, and any job can be removed with the `×` action.
 
 `/emergency` lists a curated emergency reference page with a prominent
 “call emergency services first” disclaimer and links to locally available
-topics. The page can be printed directly.
+topics. The page can be printed directly, and `/emergency/cards` provides printable
+summary cards for the same topics.
 
 ### Add lead images to an existing library
 
@@ -249,6 +250,7 @@ Export a whole collection:
 ```bash
 wiki export --collection "Emergency medicine" --format md --out emergency.md
 wiki export --collection "Emergency medicine" --format html
+wiki export --collection "Emergency medicine" --format epub --out emergency.epub
 ```
 
 ### Export and print

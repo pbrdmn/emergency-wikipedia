@@ -1,6 +1,8 @@
 package export
 
 import (
+	"archive/zip"
+	"bytes"
 	"strings"
 	"testing"
 
@@ -65,5 +67,25 @@ func TestRenderCollection(t *testing.T) {
 	}
 	if ext != "md" || !strings.Contains(string(data), "# Collection: Test Collection") || strings.Count(string(data), "# Test Article") != 2 {
 		t.Fatalf("unexpected collection output:\n%s", data)
+	}
+}
+
+func TestRenderEPUB(t *testing.T) {
+	data, err := RenderEPUB("Test Collection", []model.Article{fixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, f := range zr.File {
+		found[f.Name] = true
+	}
+	for _, name := range []string{"mimetype", "META-INF/container.xml", "OEBPS/content.opf", "OEBPS/nav.xhtml", "OEBPS/article1.xhtml"} {
+		if !found[name] {
+			t.Errorf("EPUB missing %s", name)
+		}
 	}
 }

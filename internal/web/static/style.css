@@ -219,6 +219,12 @@ pre code { background: none; padding: 0; }
 .collection-card:hover { border-color: var(--link); text-decoration: none; }
 .collection-card span { color: var(--muted); font-size: .8rem; }
 .collection-add input[type="text"] { border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: .3rem; padding: .35rem .5rem; font: inherit; font-size: .82rem; width: 11rem; }
+.emergency-card { background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; padding: 1rem 1.2rem; margin: 1rem 0; break-inside: avoid; }
+.emergency-card h2 { margin-top: 0; }
+@media print {
+  .emergency-card { border: 1px solid #999; page-break-inside: avoid; }
+  .emergency-cards .action-btn { display: none; }
+}
 .job-progress { height: .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 1rem 0; }
 .job-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
 .job-progress.small { height: .4rem; margin: .35rem 0 0; max-width: 420px; }

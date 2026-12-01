@@ -81,7 +81,7 @@ func get(t *testing.T, u string) (int, string) {
 
 func TestPages(t *testing.T) {
 	ts, _ := testServer(t, nil)
-	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1", "/jobs", "/emergency"} {
+	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1", "/jobs", "/emergency", "/emergency/cards"} {
 		code, body := get(t, ts.URL+path)
 		if code != 200 {
 			t.Errorf("%s: status %d: %s", path, code, body)
