@@ -12,6 +12,12 @@
     <a href="/bookmarks">Bookmarks</a>
     <a href="/history">Continue reading</a>
   </div>
+  {{if .RecentSearches}}
+  <div class="recent-searches">
+    <span class="muted">Recent:</span>
+    {{range .RecentSearches}}<a href="/search?q={{urlquery .}}">{{.}}</a>{{end}}
+  </div>
+  {{end}}
 </section>
 
 {{if eq .Stats.Articles 0}}

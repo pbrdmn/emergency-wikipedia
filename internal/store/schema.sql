@@ -140,3 +140,9 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS search_history (
+    term      TEXT PRIMARY KEY,
+    last_used TEXT NOT NULL,
+    uses      INTEGER NOT NULL DEFAULT 1
+);

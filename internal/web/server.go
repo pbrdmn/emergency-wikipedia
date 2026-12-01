@@ -71,6 +71,7 @@ type pageData struct {
 	CSRF             string
 	RunningJobs      int
 	Jobs             []jobView
+	RecentSearches   []string
 	JobUpdatedAgo    string
 	JobRate          string
 	JobETA           string
@@ -216,6 +217,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	d.Popular, _ = s.lib.Popular(ctx, 12)
 	d.History, _ = s.lib.History(ctx, 5)
 	d.Bookmarks, _ = s.lib.Bookmarks(ctx)
+	d.RecentSearches, _ = s.lib.RecentSearches(ctx, 6)
 	if len(d.Bookmarks) > 5 {
 		d.Bookmarks = d.Bookmarks[:5]
 	}

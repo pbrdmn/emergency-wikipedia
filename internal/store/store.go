@@ -511,6 +511,112 @@ func (s *Store) Search(ctx context.Context, editionID int64, match string, limit
 	return out, rows.Err()
 }
 
+type SearchFilter struct {
+	TitleOnly  bool
+	Bookmarked bool
+	RecentDays int
+}
+
+func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titleQuery string, f SearchFilter, limit, offset int) ([]model.SearchResult, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if titleQuery != "" {
+		like := "%" + titleQuery + "%"
+		clauses := []string{"a.edition_id=?", "a.active=1", "a.title LIKE ? COLLATE NOCASE"}
+		args := []any{editionID, like}
+		if f.Bookmarked {
+			clauses = append(clauses, "EXISTS(SELECT 1 FROM bookmarks b WHERE b.article_id=a.id)")
+		}
+		if f.RecentDays > 0 {
+			clauses = append(clauses, "EXISTS(SELECT 1 FROM history h WHERE h.article_id=a.id AND h.last_viewed_at>=?)")
+			args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
+		}
+		args = append(args, limit, offset)
+		rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,a.title FROM articles a WHERE `+strings.Join(clauses, " AND ")+` ORDER BY length(a.title) LIMIT ? OFFSET ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []model.SearchResult
+		for rows.Next() {
+			var r model.SearchResult
+			if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount, &r.Snippet); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	}
+	if match == "" {
+		return nil, nil
+	}
+	joins := ""
+	clauses := []string{"articles_fts MATCH ?", "a.edition_id=?", "a.active=1"}
+	args := []any{match, editionID}
+	if f.Bookmarked {
+		joins += " JOIN bookmarks bm ON bm.article_id=a.id"
+	}
+	if f.RecentDays > 0 {
+		joins += " JOIN history h ON h.article_id=a.id"
+		clauses = append(clauses, "h.last_viewed_at>=?")
+		args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
+	}
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,
+		snippet(articles_fts, 1, char(1), char(2), '…', 28), bm25(articles_fts, 8.0, 1.0, 2.0)
+		FROM articles_fts JOIN articles a ON a.id=articles_fts.rowid`+joins+`
+		WHERE `+strings.Join(clauses, " AND ")+` ORDER BY bm25(articles_fts, 8.0, 1.0, 2.0) LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.SearchResult
+	for rows.Next() {
+		var r model.SearchResult
+		var score float64
+		if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount, &r.Snippet, &score); err != nil {
+			return nil, err
+		}
+		r.Snippet = normalizeSnippet(r.Snippet)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RecordSearch(ctx context.Context, term string) error {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO search_history(term,last_used,uses) VALUES(?,?,1)
+		ON CONFLICT(term) DO UPDATE SET last_used=excluded.last_used, uses=search_history.uses+1`,
+		term, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) RecentSearches(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT term FROM search_history ORDER BY last_used DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SuggestTitles(ctx context.Context, editionID int64, q string, limit int) ([]model.SearchResult, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10

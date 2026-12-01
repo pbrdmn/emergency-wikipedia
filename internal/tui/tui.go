@@ -60,6 +60,7 @@ type model struct {
 	viewport  viewport.Model
 
 	stats            appmodel.Stats
+	recentSearches   []string
 	results          []appmodel.SearchResult
 	selected         int
 	lastQuery        string
@@ -84,8 +85,9 @@ type model struct {
 }
 
 type statsMsg struct {
-	stats appmodel.Stats
-	err   error
+	stats  appmodel.Stats
+	recent []string
+	err    error
 }
 type searchMsg struct {
 	results []appmodel.SearchResult
@@ -146,7 +148,8 @@ func (m model) Init() tea.Cmd {
 func (m model) loadStats() tea.Cmd {
 	return func() tea.Msg {
 		st, err := m.lib.Stats(m.ctx)
-		return statsMsg{st, err}
+		recent, _ := m.lib.RecentSearches(m.ctx, 6)
+		return statsMsg{st, recent, err}
 	}
 }
 
@@ -199,6 +202,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case statsMsg:
 		m.stats = msg.stats
+		m.recentSearches = msg.recent
 		m.err = msg.err
 		return m, nil
 	case searchMsg:
@@ -1068,8 +1072,11 @@ func (m model) viewHome() string {
 		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render("  Library is empty. Run: wiki download --top 10000\n"))
 	}
 	b.WriteString("\n  " + m.input.View() + "\n")
+	if len(m.recentSearches) > 0 {
+		b.WriteString("\n  " + lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("Recent: "+strings.Join(m.recentSearches, " · ")) + "\n")
+	}
 	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
-		"\n  Type to search, then press enter. Ctrl+B bookmarks · Ctrl+R random · ? help\n"))
+		"\n  Type to search, then press enter. Filters: title:, bookmarked:true, recent:7d\n"))
 	return b.String()
 }
 

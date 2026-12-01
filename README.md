@@ -171,6 +171,16 @@ wiki copy "Black hole" --format md > black-hole.md
 wiki random
 ```
 
+Search supports filters:
+
+```text
+title:netflix
+bookmarked:true
+recent:7d
+```
+
+Recent searches are stored locally and shown on the web/TUI home screen.
+
 `wiki search` is local and offline. `wiki fetch` is online acquisition:
 
 ```bash

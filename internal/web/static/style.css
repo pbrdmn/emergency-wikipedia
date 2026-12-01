@@ -98,6 +98,7 @@ h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -.015em; }
 .hero-search input { font-size: 1.05rem; padding: .85rem 1rem; }
 .hero-search button { font-size: 1rem; padding: .85rem 1.2rem; }
 .quick-links { display: flex; justify-content: center; gap: 1.4rem; margin-top: 1rem; font-size: .9rem; }
+.recent-searches { display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; margin-top: .9rem; font-size: .82rem; }
 .home-grid { display: grid; grid-template-columns: 1.2fr .8fr; gap: clamp(2rem, 6vw, 5rem); margin-top: 2rem; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--border); padding-bottom: .45rem; margin-bottom: .8rem; }
 .section-head h1, .section-head h2 { margin: 0; font-size: 1.15rem; }

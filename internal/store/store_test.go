@@ -315,3 +315,39 @@ func TestActiveEditionAndBackup(t *testing.T) {
 		t.Fatalf("backup editions: %#v %v", eds, err)
 	}
 }
+
+func TestSearchFiltersAndHistory(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{
+		EditionID: ed.ID, Title: "Filtered Article", Slug: "filtered-article",
+		HTML: `<div class="mw-parser-output"><p>Unique body phrase.</p></div>`,
+		Text: "Unique body phrase.", Active: true, FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	id, err := st.UpsertArticle(ctx, ed.ID, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ToggleBookmark(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordView(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.SearchAdvanced(ctx, ed.ID, `"unique"`, "", SearchFilter{Bookmarked: true, RecentDays: 7}, 10, 0)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("filtered search: %#v %v", res, err)
+	}
+	if err := st.RecordSearch(ctx, "unique phrase"); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := st.RecentSearches(ctx, 5)
+	if err != nil || len(recent) != 1 || recent[0] != "unique phrase" {
+		t.Fatalf("recent searches: %#v %v", recent, err)
+	}
+}

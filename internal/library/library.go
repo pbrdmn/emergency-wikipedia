@@ -83,18 +83,29 @@ func (l *Library) Search(ctx context.Context, q string, limit, offset int) ([]mo
 	if err != nil {
 		return nil, err
 	}
-	match := search.Query(q)
-	if match == "" {
+	body, title, filter := search.ParseFilters(q)
+	match := search.Query(body)
+	if title != "" {
+		title = strings.TrimSpace(title)
+	}
+	if match == "" && title == "" {
 		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(q), limit)
 	}
-	res, err := l.Store.Search(ctx, ed.ID, match, limit, offset)
+	res, err := l.Store.SearchAdvanced(ctx, ed.ID, match, title, store.SearchFilter{
+		TitleOnly: filter.TitleOnly, Bookmarked: filter.Bookmarked, RecentDays: filter.RecentDays,
+	}, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-	if len(res) == 0 {
-		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(q), limit)
+	if len(res) == 0 && offset == 0 && title == "" {
+		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(body), limit)
 	}
+	_ = l.Store.RecordSearch(ctx, q)
 	return res, nil
+}
+
+func (l *Library) RecentSearches(ctx context.Context, limit int) ([]string, error) {
+	return l.Store.RecentSearches(ctx, limit)
 }
 
 func (l *Library) Suggest(ctx context.Context, q string, limit int) ([]model.SearchResult, error) {
