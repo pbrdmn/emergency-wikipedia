@@ -78,7 +78,7 @@
   document.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-cache-bookmarks]");
     if (!btn) return;
-    const links = [...document.querySelectorAll('.results a[href^="/wiki/"]')].map(a => a.href);
+    const links = [...document.querySelectorAll('.results a[href^="/wiki/"], .bookmark-tree a[href^="/wiki/"]')].map(a => a.href);
     btn.disabled = true;
     btn.textContent = `Caching ${links.length} articles…`;
     let done = 0;
@@ -153,27 +153,6 @@
     pop.style.left = Math.max(16, Math.min(r.left, window.innerWidth - width - 16)) + "px";
     pop.style.top = (window.scrollY + r.bottom + 8) + "px";
   });
-  document.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-cache-bookmarks]");
-    if (!btn) return;
-    const links = [...document.querySelectorAll('.results a[href^="/wiki/"]')].map(a => a.href);
-    btn.disabled = true;
-    btn.textContent = `Caching ${links.length} articles…`;
-    let done = 0;
-    for (const url of links) {
-      try {
-        const res = await fetch(url);
-        const html = await res.text();
-        const doc = new DOMParser().parseFromString(html, "text/html");
-        const imgs = [...doc.querySelectorAll(".lead-image img")].map(i => i.src);
-        await Promise.all(imgs.map(src => fetch(src).catch(() => {})));
-      } catch (_) {}
-      done++;
-      btn.textContent = `Caching ${done}/${links.length}…`;
-    }
-    btn.textContent = "Bookmarks cached";
-  });
-
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeCitation();
   });

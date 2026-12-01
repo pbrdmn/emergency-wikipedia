@@ -102,10 +102,12 @@ type Job struct {
 	UpdatedAt string
 }
 
-// Collection is a named reading list.
-type Collection struct {
+// BookmarkFolder is a node in the hierarchical bookmark tree. ParentID 0
+// refers to the tree root, where loose bookmarks are stored.
+type BookmarkFolder struct {
 	ID        int64
+	ParentID  int64
 	Name      string
-	Count     int
+	Position  int
 	CreatedAt string
 }

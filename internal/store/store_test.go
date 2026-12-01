@@ -225,40 +225,184 @@ func TestArticleRevisions(t *testing.T) {
 	}
 }
 
-func TestCollections(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "collections.db"))
+func TestBookmarkTree(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "bookmarks.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	ctx := context.Background()
 	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
-	a := &model.Article{
-		EditionID: ed.ID, Title: "Collected", Slug: "collected",
-		HTML: `<div class="mw-parser-output"><p>Text.</p></div>`, Text: "Text.", Active: true,
-		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	mk := func(title, slug string) int64 {
+		a := &model.Article{
+			EditionID: ed.ID, Title: title, Slug: slug,
+			HTML: `<div class="mw-parser-output"><p>Text.</p></div>`, Text: "Text.", Active: true,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		id, err := st.UpsertArticle(ctx, ed.ID, a, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
 	}
+	a := mk("CPR", "cpr")
+	b := mk("Airway", "airway")
+
+	emergency, err := st.EnsureFolderPath(ctx, "Emergency medicine/CPR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	airway, err := st.EnsureFolderPath(ctx, "Emergency medicine/Airway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emergency == airway {
+		t.Fatal("distinct paths shared a folder")
+	}
+	entryA, err := st.AddBookmarkEntry(ctx, a, emergency, "adult")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddBookmarkEntry(ctx, a, airway, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddBookmarkEntry(ctx, b, emergency, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The same article may be placed in multiple folders.
+	bm, err := st.Bookmarks(ctx)
+	if err != nil || len(bm) != 3 {
+		t.Fatalf("bookmarks: %#v %v", bm, err)
+	}
+	path, _ := st.FolderPath(ctx, emergency)
+	if path != "Emergency medicine/CPR" {
+		t.Fatalf("path = %q", path)
+	}
+	ids, err := st.FolderIDsForPath(ctx, "Emergency medicine")
+	if err != nil || len(ids) != 3 {
+		t.Fatalf("folder ids: %#v %v", ids, err)
+	}
+	items, err := st.FolderEntries(ctx, ids[0], true)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("recursive entries: %#v %v", items, err)
+	}
+
+	// Reordering swaps positions.
+	if err := st.MoveBookmarkEntryUp(ctx, entryA); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = st.FolderEntries(ctx, emergency, false)
+	if len(items) != 2 || items[0].ID != a {
+		t.Fatalf("reorder failed: %#v", items)
+	}
+
+	// Moving a placement merges when the article is already in the target.
+	if err := st.MoveBookmarkEntry(ctx, entryA, airway); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = st.FolderEntries(ctx, airway, false)
+	if len(items) != 1 || items[0].ID != a {
+		t.Fatalf("move failed: %#v", items)
+	}
+
+	// Folder ordering and moves.
+	root, _ := st.EnsureFolderPath(ctx, "Root")
+	if err := st.MoveFolder(ctx, airway, root); err != nil {
+		t.Fatal(err)
+	}
+	movedPath, _ := st.FolderPath(ctx, airway)
+	if movedPath != "Root/Airway" {
+		t.Fatalf("move folder path = %q", movedPath)
+	}
+	if err := st.MoveFolder(ctx, root, airway); err == nil {
+		t.Fatal("expected cycle prevention error")
+	}
+	if err := st.RenameFolder(ctx, root, "Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.FolderPath(ctx, root); got != "Renamed" {
+		t.Fatalf("rename path = %q", got)
+	}
+
+	// Non-recursive delete refuses a non-empty folder; recursive deletes the
+	// folder, its subfolders and their placements.
+	if err := st.DeleteFolder(ctx, root, false); err == nil {
+		t.Fatal("expected non-empty delete error")
+	}
+	if err := st.DeleteFolder(ctx, root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.FolderPath(ctx, airway); got != "" {
+		t.Fatalf("descendant survived delete: %q", got)
+	}
+}
+
+func TestMigrateBookmarkTree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ed, _ := st.GetOrCreateEdition(ctx, "default", "en", "api", "", "{}")
+	a := &model.Article{EditionID: ed.ID, Title: "Migrated", Slug: "migrated", HTML: `<p>Text.</p>`, Text: "Text.", Active: true,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339)}
 	id, err := st.UpsertArticle(ctx, ed.ID, a, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddToCollection(ctx, "Emergency", id); err != nil {
+	if _, err := st.DB().Exec(`CREATE TABLE bookmarks (
+		article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+		note TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	cs, err := st.Collections(ctx)
-	if err != nil || len(cs) != 1 || cs[0].Name != "Emergency" || cs[0].Count != 1 {
-		t.Fatalf("collections: %#v %v", cs, err)
-	}
-	items, err := st.CollectionItems(ctx, "Emergency")
-	if err != nil || len(items) != 1 || items[0].Title != "Collected" {
-		t.Fatalf("items: %#v %v", items, err)
-	}
-	if err := st.RemoveFromCollection(ctx, "Emergency", id); err != nil {
+	if _, err := st.DB().Exec(`CREATE TABLE collections (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = st.CollectionItems(ctx, "Emergency")
-	if len(items) != 0 {
-		t.Fatalf("remove failed: %#v", items)
+	if _, err := st.DB().Exec(`CREATE TABLE collection_items (collection_id INTEGER NOT NULL, article_id INTEGER NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY(collection_id, article_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO bookmarks(article_id,note,folder,created_at) VALUES(?,?,?,?)`, id, "legacy note", "Legacy", "2020-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO collections(id,name,created_at) VALUES(1,'Emergency','2020-01-02T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO collection_items(collection_id,article_id,added_at) VALUES(1,?,'2020-01-03T00:00:00Z')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`PRAGMA user_version = 6`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if st.hasTable("bookmarks") || st.hasTable("collections") || st.hasTable("collection_items") {
+		t.Fatal("legacy tables were not dropped")
+	}
+	bm, err := st.Bookmarks(ctx)
+	if err != nil || len(bm) != 2 {
+		t.Fatalf("migrated bookmarks: %#v %v", bm, err)
+	}
+	byFolder := map[string]Bookmark{}
+	for _, b := range bm {
+		byFolder[b.Folder] = b
+	}
+	if got, ok := byFolder["Legacy"]; !ok || got.Note != "legacy note" || got.CreatedAt != "2020-01-01T00:00:00Z" {
+		t.Fatalf("legacy bookmark: %#v", byFolder)
+	}
+	if got, ok := byFolder["Emergency"]; !ok || got.CreatedAt != "2020-01-03T00:00:00Z" {
+		t.Fatalf("collection bookmark: %#v", byFolder)
+	}
+	matches, _ := filepath.Glob(path + ".bak-v6-*")
+	if len(matches) == 0 {
+		t.Fatal("migration backup not created")
 	}
 }
 
@@ -396,16 +540,20 @@ func TestFuzzyAndCollectionSearch(t *testing.T) {
 		HTML: `<div class="mw-parser-output"><p>Streaming service.</p></div>`, Text: "Streaming service.", Active: true,
 		FetchedAt: time.Now().UTC().Format(time.RFC3339)}
 	id, _ := st.UpsertArticle(ctx, ed.ID, a, nil)
-	if err := st.AddToCollection(ctx, "Emergency", id); err != nil {
+	folderID, err := st.EnsureFolderPath(ctx, "Emergency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddBookmarkEntry(ctx, id, folderID, ""); err != nil {
 		t.Fatal(err)
 	}
 	fuzzy, err := st.FuzzyTitles(ctx, ed.ID, "netflx", 5)
 	if err != nil || len(fuzzy) != 1 || fuzzy[0].Title != "Netflix" {
 		t.Fatalf("fuzzy: %#v %v", fuzzy, err)
 	}
-	res, err := st.SearchAdvanced(ctx, ed.ID, `"streaming"`, "", SearchFilter{Collection: "Emergency"}, 5, 0)
+	res, err := st.SearchAdvanced(ctx, ed.ID, `"streaming"`, "", SearchFilter{Folder: "Emergency"}, 5, 0)
 	if err != nil || len(res) != 1 {
-		t.Fatalf("collection search: %#v %v", res, err)
+		t.Fatalf("folder search: %#v %v", res, err)
 	}
 }
 

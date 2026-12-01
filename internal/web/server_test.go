@@ -150,7 +150,7 @@ func TestBookmarkToggle(t *testing.T) {
 		t.Fatalf("unexpected response: %d %s", resp.StatusCode, b)
 	}
 	var n int
-	_ = st.DB().QueryRow(`SELECT count(*) FROM bookmarks`).Scan(&n)
+	_ = st.DB().QueryRow(`SELECT count(*) FROM bookmark_entries`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("bookmarks = %d", n)
 	}
@@ -508,11 +508,21 @@ func TestPWARoutesAndStats(t *testing.T) {
 	}
 }
 
-func TestWebCollections(t *testing.T) {
-	ts, _ := testServer(t, nil)
+func TestWebBookmarkTree(t *testing.T) {
+	ts, st := testServer(t, nil)
+	var articleID int64
+	if err := st.DB().QueryRow(`SELECT id FROM articles LIMIT 1`).Scan(&articleID); err != nil {
+		t.Fatal(err)
+	}
 	token := csrfToken(t, ts.URL+"/wiki/test-article")
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.PostForm(ts.URL+"/collections/add", url.Values{"article_id": {"1"}, "name": {"Emergency"}, "csrf": {token}})
+
+	resp, err := client.PostForm(ts.URL+"/bookmarks/add", url.Values{
+		"article_id": {strconv.FormatInt(articleID, 10)},
+		"folder":     {"Emergency/CPR"},
+		"note":       {"check this"},
+		"csrf":       {token},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,22 +530,76 @@ func TestWebCollections(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("add status = %d", resp.StatusCode)
 	}
-	code, body := get(t, ts.URL+"/collections")
-	if code != 200 || !strings.Contains(body, "Emergency") {
-		t.Fatalf("collections page: %d %s", code, body)
+
+	code, body := get(t, ts.URL+"/bookmarks")
+	if code != 200 || !strings.Contains(body, "Emergency") || !strings.Contains(body, "CPR") ||
+		!strings.Contains(body, "Test Article") || !strings.Contains(body, "Export Markdown") {
+		t.Fatalf("bookmark tree: %d %s", code, body)
 	}
-	code, body = get(t, ts.URL+"/collections/Emergency")
-	if code != 200 || !strings.Contains(body, "Test Article") || !strings.Contains(body, "Export Markdown") {
-		t.Fatalf("collection page: %d %s", code, body)
+	code, body = get(t, ts.URL+"/bookmarks?q=CPR")
+	if code != 200 || !strings.Contains(body, "Test Article") {
+		t.Fatalf("bookmark search: %d %s", code, body)
 	}
-	resp, err = client.PostForm(ts.URL+"/collections/Emergency/remove", url.Values{"article_id": {"1"}, "csrf": {token}})
+	code, body = get(t, ts.URL+"/bookmarks?q=no-such-bookmark")
+	if code != 200 || strings.Contains(body, "Test Article") {
+		t.Fatalf("bookmark search should hide non-matches: %d %s", code, body)
+	}
+
+	resp, err = client.PostForm(ts.URL+"/bookmarks/folders", url.Values{
+		"parent_id": {"0"}, "name": {"Survival"}, "csrf": {token},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	code, body = get(t, ts.URL+"/collections/Emergency")
-	if code != 200 || strings.Contains(body, "Test Article") {
-		t.Fatalf("remove failed: %d %s", code, body)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create folder status = %d", resp.StatusCode)
+	}
+	_, body = get(t, ts.URL+"/bookmarks")
+	if !strings.Contains(body, "Survival") {
+		t.Fatalf("created folder missing: %s", body)
+	}
+
+	var entryID, survivalID int64
+	if err := st.DB().QueryRow(`SELECT id FROM bookmark_entries LIMIT 1`).Scan(&entryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT id FROM bookmark_folders WHERE name='Survival'`).Scan(&survivalID); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = client.PostForm(ts.URL+"/bookmarks/entries/"+itoa(entryID)+"/move", url.Values{
+		"folder_id": {strconv.FormatInt(survivalID, 10)}, "csrf": {token},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("move entry status = %d", resp.StatusCode)
+	}
+	var folderID int64
+	if err := st.DB().QueryRow(`SELECT folder_id FROM bookmark_entries WHERE id=?`, entryID).Scan(&folderID); err != nil || folderID != survivalID {
+		t.Fatalf("entry move: folder=%d err=%v", folderID, err)
+	}
+
+	resp, err = client.PostForm(ts.URL+"/bookmarks/entries/"+itoa(entryID)+"/remove", url.Values{"csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	var n int
+	_ = st.DB().QueryRow(`SELECT count(*) FROM bookmark_entries`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("entry remove left %d entries", n)
+	}
+
+	resp, err = client.Get(ts.URL + "/collections")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != "/bookmarks" {
+		t.Fatalf("legacy collections redirect: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
 

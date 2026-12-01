@@ -37,7 +37,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "collections", "collection"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency"}
 
 type pageData struct {
 	Title     string
@@ -54,35 +54,58 @@ type pageData struct {
 		ID    string
 		Text  string
 	}
-	Backlinks        []model.Backlink
-	Related          []model.Backlink
-	Bookmarked       bool
-	Print            bool
-	HasImage         bool
-	PageClass        string
-	Version          string
-	FetcherAvailable bool
-	FetchError       string
-	MissingLinks     int
-	JobsAvailable    bool
-	Job              model.Job
-	JobArticleTitle  string
-	JobArticleSlug   string
-	JobRunning       bool
-	JobPercent       int
-	CSRF             string
-	RunningJobs      int
-	Jobs             []jobView
-	Emergency        []emergencyTopic
-	Collections      []model.Collection
-	Collection       model.Collection
-	CollectionItems  []model.SearchResult
-	RecentSearches   []string
-	SavedSearches    []string
-	JobUpdatedAgo    string
-	JobRate          string
-	JobETA           string
-	JobStale         bool
+	Backlinks             []model.Backlink
+	Related               []model.Backlink
+	Bookmarked            bool
+	Print                 bool
+	HasImage              bool
+	PageClass             string
+	Version               string
+	FetcherAvailable      bool
+	FetchError            string
+	MissingLinks          int
+	JobsAvailable         bool
+	Job                   model.Job
+	JobArticleTitle       string
+	JobArticleSlug        string
+	JobRunning            bool
+	JobPercent            int
+	CSRF                  string
+	RunningJobs           int
+	Jobs                  []jobView
+	Emergency             []emergencyTopic
+	BookmarkTree          []bookmarkNode
+	BookmarkSearch        string
+	BookmarkFolderPaths   []string
+	BookmarkFolderOptions []bookmarkFolderOption
+	RecentSearches        []string
+	SavedSearches         []string
+	JobUpdatedAgo         string
+	JobRate               string
+	JobETA                string
+	JobStale              bool
+}
+
+type bookmarkNode struct {
+	Folder        model.BookmarkFolder
+	Path          string
+	Children      []bookmarkNode
+	Entries       []store.Bookmark
+	CSRF          string
+	FolderOptions []bookmarkFolderOption
+}
+
+func attachBookmarkContext(n *bookmarkNode, csrf string, options []bookmarkFolderOption) {
+	n.CSRF = csrf
+	n.FolderOptions = options
+	for i := range n.Children {
+		attachBookmarkContext(&n.Children[i], csrf, options)
+	}
+}
+
+type bookmarkFolderOption struct {
+	ID   int64
+	Path string
 }
 
 type emergencyTopic struct {
@@ -171,12 +194,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /emergency", s.emergency)
 	mux.HandleFunc("POST /emergency/fetch", s.fetchEmergencyTopics)
-	mux.HandleFunc("GET /collections", s.collectionsPage)
-	mux.HandleFunc("POST /collections/add", s.addToCollection)
-	mux.HandleFunc("GET /collections/{name}", s.collectionPage)
-	mux.HandleFunc("POST /collections/{name}/delete", s.deleteCollection)
-	mux.HandleFunc("POST /collections/{name}/remove", s.removeFromCollection)
-	mux.HandleFunc("GET /collections/{name}/export/{format}", s.exportCollection)
+	mux.HandleFunc("GET /collections", s.legacyCollections)
+	mux.HandleFunc("GET /collections/{name}", s.legacyCollections)
 	mux.HandleFunc("GET /jobs", s.jobsPage)
 	mux.HandleFunc("POST /jobs/{id}/delete", s.deleteJob)
 	mux.HandleFunc("POST /jobs/{id}/resume", s.resumeJob)
@@ -184,6 +203,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /jobs/{id}/status", s.jobStatus)
 	mux.HandleFunc("GET /bookmarks", s.bookmarks)
 	mux.HandleFunc("POST /bookmarks/{id}", s.toggleBookmark)
+	mux.HandleFunc("POST /bookmarks/add", s.addBookmark)
+	mux.HandleFunc("POST /bookmarks/folders", s.createBookmarkFolder)
+	mux.HandleFunc("POST /bookmarks/folders/{id}/rename", s.renameBookmarkFolder)
+	mux.HandleFunc("POST /bookmarks/folders/{id}/delete", s.deleteBookmarkFolder)
+	mux.HandleFunc("POST /bookmarks/folders/{id}/move", s.moveBookmarkFolder)
+	mux.HandleFunc("POST /bookmarks/folders/{id}/up", s.moveBookmarkFolderUp)
+	mux.HandleFunc("POST /bookmarks/folders/{id}/down", s.moveBookmarkFolderDown)
+	mux.HandleFunc("POST /bookmarks/entries/{id}/remove", s.removeBookmarkEntry)
+	mux.HandleFunc("POST /bookmarks/entries/{id}/move", s.moveBookmarkEntry)
+	mux.HandleFunc("POST /bookmarks/entries/{id}/up", s.moveBookmarkEntryUp)
+	mux.HandleFunc("POST /bookmarks/entries/{id}/down", s.moveBookmarkEntryDown)
+	mux.HandleFunc("GET /bookmarks/export/{id}/{format}", s.exportBookmarkFolder)
 	mux.HandleFunc("GET /history", s.history)
 	mux.HandleFunc("GET /random", s.random)
 	mux.HandleFunc("GET /export/{slug}/{format}", s.export)
@@ -384,7 +415,7 @@ func (s *Server) renderArticle(w http.ResponseWriter, r *http.Request, printMode
 	d.Bookmarked = v.Bookmarked
 	d.HasImage = v.HasImage
 	d.Print = printMode
-	d.Collections, _ = s.lib.Store.Collections(ctx)
+	d.BookmarkFolderPaths = s.bookmarkFolderPaths(ctx)
 	if !printMode && s.jobs != nil {
 		if links, err := s.lib.Store.OutgoingLinks(ctx, v.Article.ID); err == nil {
 			for _, l := range links {
@@ -542,13 +573,6 @@ func (s *Server) missing(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "missing", d)
 }
 
-func (s *Server) bookmarks(w http.ResponseWriter, r *http.Request) {
-	d := s.baseData(r.Context())
-	d.Title = "Bookmarks"
-	d.Bookmarks, _ = s.lib.Bookmarks(r.Context())
-	s.render(w, "bookmarks", d)
-}
-
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	d := s.baseData(r.Context())
 	d.Title = "History"
@@ -636,88 +660,343 @@ func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
 }
 
-func (s *Server) collectionsPage(w http.ResponseWriter, r *http.Request) {
-	d := s.baseData(r.Context())
-	d.Title = "Collections"
-	d.Collections, _ = s.lib.Store.Collections(r.Context())
-	s.render(w, "collections", d)
+// legacyCollections keeps old collection URLs working after the migration to
+// a single bookmark tree.
+func (s *Server) legacyCollections(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/bookmarks", http.StatusMovedPermanently)
 }
 
-func (s *Server) collectionPage(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	ctx := r.Context()
-	cs, _ := s.lib.Store.Collections(ctx)
-	var found model.Collection
-	for _, c := range cs {
-		if c.Name == name {
-			found = c
-			break
+func (s *Server) formOK(w http.ResponseWriter, r *http.Request) bool {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (s *Server) bookmarkFolderPaths(ctx context.Context) []string {
+	folders, err := s.lib.Store.BookmarkFolders(ctx)
+	if err != nil {
+		return nil
+	}
+	paths := folderPathLookup(folders)
+	out := make([]string, 0, len(folders))
+	for _, f := range folders {
+		out = append(out, paths[f.ID])
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Server) bookmarkFolderOptions(ctx context.Context) []bookmarkFolderOption {
+	folders, err := s.lib.Store.BookmarkFolders(ctx)
+	if err != nil {
+		return nil
+	}
+	return bookmarkOptions(folders)
+}
+
+func folderPathLookup(folders []model.BookmarkFolder) map[int64]string {
+	byID := make(map[int64]model.BookmarkFolder, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	paths := make(map[int64]string, len(folders))
+	for _, f := range folders {
+		var names []string
+		seen := map[int64]bool{}
+		for id := f.ID; id != 0; {
+			if seen[id] {
+				break
+			}
+			seen[id] = true
+			parent, ok := byID[id]
+			if !ok {
+				break
+			}
+			names = append(names, parent.Name)
+			id = parent.ParentID
 		}
+		for i, j := 0, len(names)-1; i < j; i, j = i+1, j-1 {
+			names[i], names[j] = names[j], names[i]
+		}
+		paths[f.ID] = strings.Join(names, "/")
 	}
-	if found.ID == 0 {
-		http.NotFound(w, r)
-		return
+	return paths
+}
+
+func bookmarkOptions(folders []model.BookmarkFolder) []bookmarkFolderOption {
+	paths := folderPathLookup(folders)
+	out := []bookmarkFolderOption{{ID: 0, Path: "(root)"}}
+	for _, f := range folders {
+		out = append(out, bookmarkFolderOption{ID: f.ID, Path: paths[f.ID]})
 	}
+	sort.SliceStable(out[1:], func(i, j int) bool {
+		return strings.ToLower(out[1+i].Path) < strings.ToLower(out[1+j].Path)
+	})
+	return out
+}
+
+func buildBookmarkTree(folders []model.BookmarkFolder, entries []store.Bookmark, q string) bookmarkNode {
+	q = strings.ToLower(strings.TrimSpace(q))
+	byID := make(map[int64]model.BookmarkFolder, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	paths := folderPathLookup(folders)
+	var build func(id int64) (bookmarkNode, bool)
+	build = func(id int64) (bookmarkNode, bool) {
+		f, ok := byID[id]
+		if id == 0 {
+			f = model.BookmarkFolder{ID: 0, Name: "All bookmarks"}
+			ok = true
+		}
+		if !ok {
+			return bookmarkNode{}, false
+		}
+		n := bookmarkNode{Folder: f, Path: paths[id]}
+		include := false
+		if q == "" || strings.Contains(strings.ToLower(f.Name), q) {
+			include = id != 0
+		}
+		for _, e := range entries {
+			if e.FolderID != id {
+				continue
+			}
+			hay := strings.ToLower(e.Title + " " + e.Note + " " + e.Folder)
+			if q == "" || strings.Contains(hay, q) {
+				n.Entries = append(n.Entries, e)
+				include = true
+			}
+		}
+		for _, child := range folders {
+			if child.ParentID != id {
+				continue
+			}
+			if cn, keep := build(child.ID); keep {
+				n.Children = append(n.Children, cn)
+				include = true
+			}
+		}
+		if id == 0 && len(n.Entries) == 0 && len(n.Children) == 0 {
+			return n, false
+		}
+		return n, include
+	}
+	n, _ := build(0)
+	return n
+}
+
+func (s *Server) bookmarks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	d := s.baseData(ctx)
-	d.Title = name
-	d.Collection = found
-	d.CollectionItems, _ = s.lib.Store.CollectionItems(ctx, name)
-	s.render(w, "collection", d)
+	d.Title = "Bookmarks"
+	d.BookmarkSearch = strings.TrimSpace(r.URL.Query().Get("q"))
+	folders, _ := s.lib.Store.BookmarkFolders(ctx)
+	entries, _ := s.lib.Bookmarks(ctx)
+	d.Bookmarks = entries
+	root := buildBookmarkTree(folders, entries, d.BookmarkSearch)
+	options := bookmarkOptions(folders)
+	attachBookmarkContext(&root, d.CSRF, options)
+	d.BookmarkTree = []bookmarkNode{root}
+	d.BookmarkFolderOptions = options
+	d.BookmarkFolderPaths = s.bookmarkFolderPaths(ctx)
+	s.render(w, "bookmarks", d)
 }
 
-func (s *Server) addToCollection(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
-		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
 		return
 	}
 	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)
-	name := strings.TrimSpace(r.FormValue("name"))
-	if err != nil || articleID <= 0 || name == "" {
-		http.Error(w, "invalid collection request", http.StatusBadRequest)
-		return
-	}
-	if err := s.lib.Store.AddToCollection(r.Context(), name, articleID); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	http.Redirect(w, r, "/collections/"+url.PathEscape(name), http.StatusSeeOther)
-}
-
-func (s *Server) deleteCollection(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
-		http.Error(w, "invalid CSRF token", http.StatusForbidden)
-		return
-	}
-	name := r.PathValue("name")
-	if err := s.lib.Store.DeleteCollection(r.Context(), name); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	http.Redirect(w, r, "/collections", http.StatusSeeOther)
-}
-
-func (s *Server) removeFromCollection(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
-		http.Error(w, "invalid CSRF token", http.StatusForbidden)
-		return
-	}
-	articleID, err := strconv.ParseInt(r.FormValue("article_id"), 10, 64)
-	name := r.PathValue("name")
 	if err != nil || articleID <= 0 {
 		http.Error(w, "invalid article", http.StatusBadRequest)
 		return
 	}
-	if err := s.lib.Store.RemoveFromCollection(r.Context(), name, articleID); err != nil {
+	folder := strings.TrimSpace(r.FormValue("folder"))
+	note := strings.TrimSpace(r.FormValue("note"))
+	folderID, err := s.lib.Store.EnsureFolderPath(r.Context(), folder)
+	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	http.Redirect(w, r, "/collections/"+url.PathEscape(name), http.StatusSeeOther)
+	if _, err := s.lib.Store.AddBookmarkEntry(r.Context(), articleID, folderID, note); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
 }
 
-func (s *Server) exportCollection(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+func (s *Server) createBookmarkFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	parentID, _ := strconv.ParseInt(r.FormValue("parent_id"), 10, 64)
+	name := strings.TrimSpace(r.FormValue("name"))
+	if _, err := s.lib.Store.CreateFolder(r.Context(), parentID, name); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func pathID(r *http.Request) (int64, error) {
+	return strconv.ParseInt(r.PathValue("id"), 10, 64)
+}
+
+func (s *Server) renameBookmarkFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid folder", http.StatusBadRequest)
+		return
+	}
+	if err := s.lib.Store.RenameFolder(r.Context(), id, r.FormValue("name")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) deleteBookmarkFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid folder", http.StatusBadRequest)
+		return
+	}
+	if err := s.lib.Store.DeleteFolder(r.Context(), id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) moveBookmarkFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid folder", http.StatusBadRequest)
+		return
+	}
+	parentID, _ := strconv.ParseInt(r.FormValue("parent_id"), 10, 64)
+	if err := s.lib.Store.MoveFolder(r.Context(), id, parentID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) moveBookmarkFolderUp(w http.ResponseWriter, r *http.Request) {
+	s.moveFolderDir(w, r, true)
+}
+
+func (s *Server) moveBookmarkFolderDown(w http.ResponseWriter, r *http.Request) {
+	s.moveFolderDir(w, r, false)
+}
+
+func (s *Server) moveFolderDir(w http.ResponseWriter, r *http.Request, up bool) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid folder", http.StatusBadRequest)
+		return
+	}
+	if up {
+		err = s.lib.Store.MoveFolderUp(r.Context(), id)
+	} else {
+		err = s.lib.Store.MoveFolderDown(r.Context(), id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) removeBookmarkEntry(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid bookmark", http.StatusBadRequest)
+		return
+	}
+	if err := s.lib.Store.RemoveBookmarkEntry(r.Context(), id); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) moveBookmarkEntry(w http.ResponseWriter, r *http.Request) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid bookmark", http.StatusBadRequest)
+		return
+	}
+	folderID, _ := strconv.ParseInt(r.FormValue("folder_id"), 10, 64)
+	if err := s.lib.Store.MoveBookmarkEntry(r.Context(), id, folderID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) moveBookmarkEntryUp(w http.ResponseWriter, r *http.Request) {
+	s.moveEntryDir(w, r, true)
+}
+
+func (s *Server) moveBookmarkEntryDown(w http.ResponseWriter, r *http.Request) {
+	s.moveEntryDir(w, r, false)
+}
+
+func (s *Server) moveEntryDir(w http.ResponseWriter, r *http.Request, up bool) {
+	if !s.formOK(w, r) {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid bookmark", http.StatusBadRequest)
+		return
+	}
+	if up {
+		err = s.lib.Store.MoveBookmarkEntryUp(r.Context(), id)
+	} else {
+		err = s.lib.Store.MoveBookmarkEntryDown(r.Context(), id)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, "/bookmarks", http.StatusSeeOther)
+}
+
+func (s *Server) exportBookmarkFolder(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		http.Error(w, "invalid folder", http.StatusBadRequest)
+		return
+	}
 	format := r.PathValue("format")
-	data, ext, err := s.lib.ExportCollection(r.Context(), name, format)
+	path, err := s.lib.Store.FolderPath(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	data, ext, err := s.lib.ExportFolder(r.Context(), path, format)
 	if err != nil {
 		http.Error(w, err.Error(), 404)
 		return
@@ -730,6 +1009,10 @@ func (s *Server) exportCollection(w http.ResponseWriter, r *http.Request) {
 		ct = "text/markdown; charset=utf-8"
 	case "epub":
 		ct = "application/epub+zip"
+	}
+	name := path
+	if name == "" {
+		name = "bookmarks"
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"."+ext))

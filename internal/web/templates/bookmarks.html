@@ -1,18 +1,116 @@
-{{define "content"}}
-<section>
-  <div class="section-head"><h1>Bookmarks</h1><span class="muted">{{len .Bookmarks}} saved</span></div>
-  {{if .Bookmarks}}<p><button class="action-btn" type="button" data-cache-bookmarks>Cache bookmarks for offline</button></p>{{end}}
-  {{if .Bookmarks}}
-  <ol class="results">
-    {{range .Bookmarks}}
-    <li>
-      <div class="result-title"><a href="/wiki/{{.Slug}}">{{.Title}}</a></div>
-      <div class="result-meta">{{if .Folder}}[{{.Folder}}] · {{end}}Saved {{.CreatedAt}} · {{.WordCount}} words{{if .Note}} · {{.Note}}{{end}}</div>
+{{define "bookmark_folder"}}
+<li class="bookmark-folder">
+  <div class="folder-row">
+    {{if .Folder.ID}}
+    <span class="folder-name">{{.Folder.Name}}</span>
+    {{else}}
+    <span class="folder-name root">All bookmarks</span>
+    {{end}}
+    <span class="muted">{{len .Entries}}</span>
+    {{if .Folder.ID}}
+    <details class="folder-actions">
+      <summary>Manage</summary>
+      <form class="inline-form" action="/bookmarks/folders/{{.Folder.ID}}/rename" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="text" name="name" value="{{.Folder.Name}}" aria-label="Folder name">
+        <button class="mini-btn" type="submit">Rename</button>
+      </form>
+      <form class="inline-form" action="/bookmarks/folders/{{.Folder.ID}}/move" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <select name="parent_id" aria-label="Move folder to">
+          {{range $.FolderOptions}}<option value="{{.ID}}">{{.Path}}</option>{{end}}
+        </select>
+        <button class="mini-btn" type="submit">Move</button>
+      </form>
+      <form class="inline-form" action="/bookmarks/folders/{{.Folder.ID}}/up" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="mini-btn" type="submit">↑ Up</button>
+      </form>
+      <form class="inline-form" action="/bookmarks/folders/{{.Folder.ID}}/down" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="mini-btn" type="submit">↓ Down</button>
+      </form>
+      <form class="inline-form" action="/bookmarks/folders/{{.Folder.ID}}/delete" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="mini-btn danger" type="submit">Delete folder</button>
+      </form>
+      <span class="export-links">
+        <a href="/bookmarks/export/{{.Folder.ID}}/md">Export Markdown</a>
+        <a href="/bookmarks/export/{{.Folder.ID}}/html">HTML</a>
+        <a href="/bookmarks/export/{{.Folder.ID}}/epub">EPUB</a>
+      </span>
+    </details>
+    {{end}}
+  </div>
+  {{if .Entries}}
+  <ol class="bookmark-list">
+    {{range .Entries}}
+    <li class="bookmark-entry">
+      <div class="bookmark-entry-main">
+        <a href="/wiki/{{.Slug}}">{{.Title}}</a>
+        <span class="muted">{{.WordCount}} words{{if .Note}} · {{.Note}}{{end}}</span>
+      </div>
+      <details class="entry-actions">
+        <summary>Manage</summary>
+        <form class="inline-form" action="/bookmarks/entries/{{.EntryID}}/move" method="post">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="folder_id" aria-label="Move bookmark to">
+            {{$entry := .}}{{range $.FolderOptions}}<option value="{{.ID}}" {{if eq .ID $entry.FolderID}}selected{{end}}>{{.Path}}</option>{{end}}
+          </select>
+          <button class="mini-btn" type="submit">Move</button>
+        </form>
+        <form class="inline-form" action="/bookmarks/entries/{{.EntryID}}/up" method="post">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="mini-btn" type="submit">↑ Up</button>
+        </form>
+        <form class="inline-form" action="/bookmarks/entries/{{.EntryID}}/down" method="post">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="mini-btn" type="submit">↓ Down</button>
+        </form>
+        <form class="inline-form" action="/bookmarks/entries/{{.EntryID}}/remove" method="post">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="mini-btn danger" type="submit">Remove</button>
+        </form>
+      </details>
     </li>
     {{end}}
   </ol>
+  {{end}}
+  {{if .Children}}
+  <ol class="bookmark-children">
+    {{range .Children}}{{template "bookmark_folder" .}}{{end}}
+  </ol>
+  {{end}}
+</li>
+{{end}}
+
+{{define "content"}}
+<section>
+  <div class="section-head"><h1>Bookmarks</h1><span class="muted">{{len .Bookmarks}} saved</span></div>
+  <div class="bookmark-toolbar">
+    <form class="inline-form" action="/bookmarks" method="get">
+      <input type="search" name="q" value="{{.BookmarkSearch}}" placeholder="Search bookmarks…" aria-label="Search bookmarks">
+      <button class="action-btn" type="submit">Search</button>
+      {{if .BookmarkSearch}}<a class="action-btn" href="/bookmarks">Clear</a>{{end}}
+    </form>
+    <form class="inline-form" action="/bookmarks/folders" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <select name="parent_id" aria-label="Parent folder">
+        {{range .BookmarkFolderOptions}}<option value="{{.ID}}">{{.Path}}</option>{{end}}
+      </select>
+      <input type="text" name="name" placeholder="New folder name" aria-label="New folder name" required>
+      <button class="action-btn" type="submit">Create folder</button>
+    </form>
+    {{if .Bookmarks}}<button class="action-btn" type="button" data-cache-bookmarks>Cache bookmarks for offline</button>{{end}}
+  </div>
+  {{with index .BookmarkTree 0}}
+  {{if or .Entries .Children}}
+  <ol class="bookmark-tree">
+    {{template "bookmark_folder" .}}
+  </ol>
   {{else}}
-  <div class="empty-state"><h2>No bookmarks yet</h2><p>Open an article and press “Bookmark”.</p></div>
+  <div class="empty-state"><h2>{{if $.BookmarkSearch}}No matching bookmarks{{else}}No bookmarks yet{{end}}</h2><p>Open an article and use “Add to bookmarks”.</p></div>
+  {{end}}
   {{end}}
 </section>
 {{end}}

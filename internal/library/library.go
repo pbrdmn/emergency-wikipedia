@@ -94,7 +94,7 @@ func (l *Library) Search(ctx context.Context, q string, limit, offset int) ([]mo
 		return l.Store.SuggestTitles(ctx, ed.ID, strings.TrimSpace(q), limit)
 	}
 	res, err := l.Store.SearchAdvanced(ctx, ed.ID, match, title, store.SearchFilter{
-		TitleOnly: filter.TitleOnly, Bookmarked: filter.Bookmarked, RecentDays: filter.RecentDays, Collection: filter.Collection,
+		TitleOnly: filter.TitleOnly, Bookmarked: filter.Bookmarked, RecentDays: filter.RecentDays, Folder: filter.Folder,
 	}, limit, offset)
 	if err != nil {
 		return nil, err
@@ -189,13 +189,25 @@ func (l *Library) ExportTitle(ctx context.Context, title, format string) ([]byte
 	return export.Render(a, format)
 }
 
-func (l *Library) ExportCollection(ctx context.Context, name, format string) ([]byte, string, error) {
-	items, err := l.Store.CollectionItems(ctx, name)
+// ExportFolder exports all articles in a folder, including subfolders.
+func (l *Library) ExportFolder(ctx context.Context, path, format string) ([]byte, string, error) {
+	ids, err := l.Store.FolderIDsForPath(ctx, path)
 	if err != nil {
 		return nil, "", err
 	}
+	if len(ids) == 0 {
+		return nil, "", fmt.Errorf("folder %q does not exist", path)
+	}
+	var items []store.Bookmark
+	for _, id := range ids {
+		entries, err := l.Store.FolderEntries(ctx, id, false)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, entries...)
+	}
 	if len(items) == 0 {
-		return nil, "", fmt.Errorf("collection %q is empty or does not exist", name)
+		return nil, "", fmt.Errorf("folder %q is empty", path)
 	}
 	var articles []model.Article
 	for _, item := range items {
@@ -205,7 +217,11 @@ func (l *Library) ExportCollection(ctx context.Context, name, format string) ([]
 		}
 		articles = append(articles, a)
 	}
-	return export.RenderCollection(name, articles, format)
+	name := path
+	if name == "" {
+		name = "Bookmarks"
+	}
+	return export.RenderFolder(name, articles, format)
 }
 
 func (l *Library) Markdown(ctx context.Context, id int64) (string, error) {

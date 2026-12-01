@@ -102,7 +102,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 		newExportCmd(),
 		newPrintCmd(),
 		newBookmarkCmd(),
-		newCollectionCmd(),
+		newFolderCmd(),
 		newHistoryCmd(),
 		newRandomCmd(),
 		newServeCmd(),
@@ -644,10 +644,10 @@ func newCopyCmd() *cobra.Command {
 }
 
 func newExportCmd() *cobra.Command {
-	var format, out, collection string
+	var format, out, folder, collection string
 	cmd := &cobra.Command{
 		Use:   "export [TITLE]",
-		Short: "Export an article or collection as HTML, Markdown or text",
+		Short: "Export an article or bookmark folder as HTML, Markdown or text",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
@@ -655,13 +655,16 @@ func newExportCmd() *cobra.Command {
 				return err
 			}
 			defer a.close()
+			if folder == "" {
+				folder = collection // deprecated alias
+			}
 			var data []byte
 			var ext string
-			if collection != "" {
-				data, ext, err = a.lib.ExportCollection(context.Background(), collection, format)
+			if folder != "" {
+				data, ext, err = a.lib.ExportFolder(context.Background(), folder, format)
 			} else {
 				if len(args) == 0 {
-					return fmt.Errorf("provide an article title or --collection")
+					return fmt.Errorf("provide an article title or --folder")
 				}
 				data, ext, err = a.lib.ExportTitle(context.Background(), strings.Join(args, " "), format)
 			}
@@ -684,58 +687,27 @@ func newExportCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&format, "format", "md", "html, md, txt or epub")
 	cmd.Flags().StringVarP(&out, "out", "o", "", "output path (default stdout)")
-	cmd.Flags().StringVar(&collection, "collection", "", "export a named collection")
+	cmd.Flags().StringVar(&folder, "folder", "", "export a bookmark folder path")
+	cmd.Flags().StringVar(&collection, "collection", "", "deprecated alias for --folder")
 	return cmd
 }
 
-func newCollectionCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "collection", Short: "Manage named reading collections"}
-	add := &cobra.Command{
-		Use:   "add NAME TITLE...",
-		Short: "Add one or more articles to a collection",
-		Args:  cobra.MinimumNArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := load(cmd)
-			if err != nil {
-				return err
-			}
-			defer a.close()
-			name := args[0]
-			for _, title := range args[1:] {
-				v, err := a.lib.ViewByTitle(context.Background(), title)
-				if err != nil {
-					return fmt.Errorf("%s: %w", title, err)
-				}
-				if err := a.st.AddToCollection(context.Background(), name, v.Article.ID); err != nil {
-					return err
-				}
-				fmt.Printf("Added %s to %s\n", v.Article.Title, name)
-			}
-			return nil
-		},
+func resolveFolder(st *store.Store, path string) (int64, error) {
+	ids, err := st.FolderIDsForPath(context.Background(), path)
+	if err != nil {
+		return 0, err
 	}
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List collections",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := load(cmd)
-			if err != nil {
-				return err
-			}
-			defer a.close()
-			cs, err := a.st.Collections(context.Background())
-			if err != nil {
-				return err
-			}
-			for _, c := range cs {
-				fmt.Printf("%s (%d articles)\n", c.Name, c.Count)
-			}
-			return nil
-		},
+	if len(ids) == 0 {
+		return 0, fmt.Errorf("folder %q does not exist", path)
 	}
-	show := &cobra.Command{
-		Use:   "show NAME",
-		Short: "Show articles in a collection",
+	return ids[0], nil
+}
+
+func newFolderCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "folder", Short: "Manage hierarchical bookmark folders"}
+	create := &cobra.Command{
+		Use:   "create PATH",
+		Short: "Create a folder path such as \"Emergency medicine/CPR\"",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
@@ -743,19 +715,62 @@ func newCollectionCmd() *cobra.Command {
 				return err
 			}
 			defer a.close()
-			items, err := a.st.CollectionItems(context.Background(), args[0])
+			if _, err := a.st.EnsureFolderPath(context.Background(), args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Created folder %s\n", args[0])
+			return nil
+		},
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List bookmark folders",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
 			if err != nil {
 				return err
 			}
-			for _, item := range items {
-				fmt.Printf("%s\n", item.Title)
+			defer a.close()
+			folders, err := a.st.BookmarkFolders(context.Background())
+			if err != nil {
+				return err
+			}
+			for _, f := range folders {
+				path, _ := a.st.FolderPath(context.Background(), f.ID)
+				entries, _ := a.st.FolderEntries(context.Background(), f.ID, false)
+				fmt.Printf("%s (%d bookmarks)\n", path, len(entries))
 			}
 			return nil
 		},
 	}
-	remove := &cobra.Command{
-		Use:   "remove NAME TITLE",
-		Short: "Remove an article from a collection",
+	show := &cobra.Command{
+		Use:   "show PATH",
+		Short: "Show bookmarks in a folder and its subfolders",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			id, err := resolveFolder(a.st, args[0])
+			if err != nil {
+				return err
+			}
+			items, err := a.st.FolderEntries(context.Background(), id, true)
+			if err != nil {
+				return err
+			}
+			for _, b := range items {
+				path, _ := a.st.FolderPath(context.Background(), b.FolderID)
+				fmt.Printf("%s  [%s]  /wiki/%s\n", b.Title, path, b.Slug)
+			}
+			return nil
+		},
+	}
+	rename := &cobra.Command{
+		Use:   "rename PATH NEW_NAME",
+		Short: "Rename a folder",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
@@ -763,14 +778,57 @@ func newCollectionCmd() *cobra.Command {
 				return err
 			}
 			defer a.close()
-			v, err := a.lib.ViewByTitle(context.Background(), args[1])
+			id, err := resolveFolder(a.st, args[0])
 			if err != nil {
 				return err
 			}
-			return a.st.RemoveFromCollection(context.Background(), args[0], v.Article.ID)
+			return a.st.RenameFolder(context.Background(), id, args[1])
 		},
 	}
-	cmd.AddCommand(add, list, show, remove)
+	move := &cobra.Command{
+		Use:   "move PATH [NEW_PARENT]",
+		Short: "Move a folder under a new parent (omit for root)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			id, err := resolveFolder(a.st, args[0])
+			if err != nil {
+				return err
+			}
+			parent := int64(0)
+			if len(args) == 2 && strings.TrimSpace(args[1]) != "" {
+				parent, err = resolveFolder(a.st, args[1])
+				if err != nil {
+					return err
+				}
+			}
+			return a.st.MoveFolder(context.Background(), id, parent)
+		},
+	}
+	var recursive bool
+	remove := &cobra.Command{
+		Use:   "remove PATH",
+		Short: "Remove a folder",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			id, err := resolveFolder(a.st, args[0])
+			if err != nil {
+				return err
+			}
+			return a.st.DeleteFolder(context.Background(), id, recursive)
+		},
+	}
+	remove.Flags().BoolVar(&recursive, "recursive", false, "delete subfolders and bookmarks too")
+	cmd.AddCommand(create, list, show, rename, move, remove)
 	return cmd
 }
 
@@ -813,11 +871,11 @@ func newPrintCmd() *cobra.Command {
 }
 
 func newBookmarkCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "bookmark", Short: "Manage bookmarks"}
+	cmd := &cobra.Command{Use: "bookmark", Short: "Manage hierarchical bookmarks"}
 	var folder, note string
 	add := &cobra.Command{
 		Use:   "add TITLE",
-		Short: "Bookmark an article",
+		Short: "Bookmark an article in a folder path",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
@@ -829,7 +887,11 @@ func newBookmarkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.st.SetBookmark(context.Background(), v.Article.ID, folder, note); err != nil {
+			folderID, err := a.st.EnsureFolderPath(context.Background(), folder)
+			if err != nil {
+				return err
+			}
+			if _, err := a.st.AddBookmarkEntry(context.Background(), v.Article.ID, folderID, note); err != nil {
 				return err
 			}
 			fmt.Printf("Bookmarked %s", v.Article.Title)
@@ -840,9 +902,10 @@ func newBookmarkCmd() *cobra.Command {
 			return nil
 		},
 	}
+	var removeFolder string
 	remove := &cobra.Command{
 		Use:   "remove TITLE",
-		Short: "Remove a bookmark",
+		Short: "Remove a bookmark (all placements unless --folder is given)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := load(cmd)
@@ -854,13 +917,33 @@ func newBookmarkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.st.RemoveBookmark(context.Background(), v.Article.ID); err != nil {
-				return err
+			if removeFolder == "" {
+				if err := a.st.RemoveBookmark(context.Background(), v.Article.ID); err != nil {
+					return err
+				}
+			} else {
+				bm, err := a.st.Bookmarks(context.Background())
+				if err != nil {
+					return err
+				}
+				removed := false
+				for _, b := range bm {
+					if b.ID == v.Article.ID && strings.EqualFold(b.Folder, strings.Trim(removeFolder, "/ ")) {
+						if err := a.st.RemoveBookmarkEntry(context.Background(), b.EntryID); err != nil {
+							return err
+						}
+						removed = true
+					}
+				}
+				if !removed {
+					return fmt.Errorf("no bookmark for %q in folder %q", v.Article.Title, removeFolder)
+				}
 			}
 			fmt.Printf("Removed bookmark for %s\n", v.Article.Title)
 			return nil
 		},
 	}
+	var tree bool
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List bookmarks",
@@ -874,22 +957,89 @@ func newBookmarkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			last := "\x00"
 			for _, b := range bm {
+				path := b.Folder
+				if path == "" {
+					path = "(root)"
+				}
+				if tree {
+					if b.Folder != last {
+						fmt.Printf("%s\n", path)
+						last = b.Folder
+					}
+					extra := ""
+					if b.Note != "" {
+						extra = " — " + b.Note
+					}
+					fmt.Printf("  %s%s  /wiki/%s\n", b.Title, extra, b.Slug)
+					continue
+				}
 				extra := ""
-				if b.Folder != "" {
-					extra += " [" + b.Folder + "]"
-				}
 				if b.Note != "" {
-					extra += " — " + b.Note
+					extra = " — " + b.Note
 				}
-				fmt.Printf("%s%s  /wiki/%s\n", b.Title, extra, b.Slug)
+				fmt.Printf("%s  [%s]  /wiki/%s%s\n", b.Title, path, b.Slug, extra)
 			}
 			return nil
 		},
 	}
-	add.Flags().StringVar(&folder, "folder", "", "bookmark folder")
+	var moveFrom, moveTo string
+	move := &cobra.Command{
+		Use:   "move TITLE --folder TARGET",
+		Short: "Move a bookmark to another folder",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			if moveTo == "" {
+				return fmt.Errorf("provide --folder TARGET")
+			}
+			v, err := a.lib.ViewByTitle(context.Background(), strings.Join(args, " "))
+			if err != nil {
+				return err
+			}
+			target, err := a.st.EnsureFolderPath(context.Background(), moveTo)
+			if err != nil {
+				return err
+			}
+			bm, err := a.st.Bookmarks(context.Background())
+			if err != nil {
+				return err
+			}
+			moved := 0
+			for _, b := range bm {
+				if b.ID != v.Article.ID {
+					continue
+				}
+				if moveFrom != "" && !strings.EqualFold(b.Folder, strings.Trim(moveFrom, "/ ")) {
+					continue
+				}
+				if err := a.st.MoveBookmarkEntry(context.Background(), b.EntryID, target); err != nil {
+					return err
+				}
+				moved++
+				if moveFrom != "" {
+					break
+				}
+			}
+			if moved == 0 {
+				return fmt.Errorf("no matching bookmark for %q", v.Article.Title)
+			}
+			fmt.Printf("Moved %s to %s\n", v.Article.Title, moveTo)
+			return nil
+		},
+	}
+	add.Flags().StringVar(&folder, "folder", "", "bookmark folder path, e.g. \"Emergency medicine/CPR\"")
 	add.Flags().StringVar(&note, "note", "", "bookmark note")
-	cmd.AddCommand(add, remove, list)
+	list.Flags().BoolVar(&tree, "tree", false, "group bookmarks by folder path")
+	remove.Flags().StringVar(&removeFolder, "folder", "", "only remove the placement in this folder")
+	move.Flags().StringVar(&moveTo, "folder", "", "target folder path")
+	move.Flags().StringVar(&moveFrom, "from", "", "source folder path (default: all placements)")
+	cmd.AddCommand(add, remove, list, move)
 	return cmd
 }
 

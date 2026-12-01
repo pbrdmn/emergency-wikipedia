@@ -72,6 +72,11 @@ type model struct {
 	linkFiltering    bool
 	articleStack     []articleState
 	bookmarks        []store.Bookmark
+	bookmarkFolders  []appmodel.BookmarkFolder
+	bookmarkRows     []bookmarkRow
+	expanded         map[int64]bool
+	folderMode       bool
+	folderInput      textinput.Model
 	history          []store.HistoryEntry
 
 	status      string
@@ -110,9 +115,17 @@ type articleState struct {
 	links    []appmodel.Link
 	offset   int
 }
+type bookmarkRow struct {
+	Depth    int
+	Folder   appmodel.BookmarkFolder
+	Entry    store.Bookmark
+	IsFolder bool
+}
+
 type bookmarksMsg struct {
-	items []store.Bookmark
-	err   error
+	items   []store.Bookmark
+	folders []appmodel.BookmarkFolder
+	err     error
 }
 type historyMsg struct {
 	items []store.HistoryEntry
@@ -139,11 +152,15 @@ func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobMan
 	fi.Placeholder = "Find in article…"
 	fi.CharLimit = 120
 	fi.Width = 40
+	nfi := textinput.New()
+	nfi.Placeholder = "New folder name…"
+	nfi.CharLimit = 80
+	nfi.Width = 40
 	li := textinput.New()
 	li.Placeholder = "Filter links…"
 	li.CharLimit = 100
 	li.Width = 50
-	m := model{lib: lib, ctx: ctx, fetcher: fetcher, jobs: jobs, input: ti, linkInput: li, findInput: fi, screen: screenHome, w: initialW, h: initialH, showImage: true}
+	m := model{lib: lib, ctx: ctx, fetcher: fetcher, jobs: jobs, input: ti, linkInput: li, findInput: fi, folderInput: nfi, screen: screenHome, w: initialW, h: initialH, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -187,8 +204,54 @@ func (m model) openArticle(slug string, prev screen) tea.Cmd {
 func (m model) loadBookmarks() tea.Cmd {
 	return func() tea.Msg {
 		items, err := m.lib.Bookmarks(m.ctx)
-		return bookmarksMsg{items, err}
+		if err != nil {
+			return bookmarksMsg{err: err}
+		}
+		folders, err := m.lib.Store.BookmarkFolders(m.ctx)
+		return bookmarksMsg{items: items, folders: folders, err: err}
 	}
+}
+
+func (m *model) initExpanded() {
+	if m.expanded == nil {
+		m.expanded = make(map[int64]bool)
+		for _, f := range m.bookmarkFolders {
+			m.expanded[f.ID] = true
+		}
+	}
+}
+
+func (m *model) rebuildBookmarkRows() {
+	children := map[int64][]appmodel.BookmarkFolder{}
+	for _, f := range m.bookmarkFolders {
+		children[f.ParentID] = append(children[f.ParentID], f)
+	}
+	byFolder := map[int64][]store.Bookmark{}
+	for _, b := range m.bookmarks {
+		byFolder[b.FolderID] = append(byFolder[b.FolderID], b)
+	}
+	var rows []bookmarkRow
+	var walk func(id int64, depth int)
+	walk = func(id int64, depth int) {
+		for _, b := range byFolder[id] {
+			rows = append(rows, bookmarkRow{Depth: depth, Entry: b})
+		}
+		for _, f := range children[id] {
+			rows = append(rows, bookmarkRow{Depth: depth, Folder: f, IsFolder: true})
+			if m.expanded[f.ID] {
+				walk(f.ID, depth+1)
+			}
+		}
+	}
+	walk(0, 0)
+	m.bookmarkRows = rows
+}
+
+func (m model) selectedBookmarkRow() (bookmarkRow, bool) {
+	if m.selected < 0 || m.selected >= len(m.bookmarkRows) {
+		return bookmarkRow{}, false
+	}
+	return m.bookmarkRows[m.selected], true
 }
 
 func (m model) loadHistory() tea.Cmd {
@@ -240,6 +303,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case bookmarksMsg:
 		m.loading = false
 		m.bookmarks = msg.items
+		m.bookmarkFolders = msg.folders
+		m.initExpanded()
+		m.rebuildBookmarkRows()
 		m.selected = 0
 		m.err = msg.err
 		return m, nil
@@ -300,7 +366,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSearchScreen(msg)
 		case screenArticle:
 			return m.updateArticleScreen(msg)
-		case screenBookmarks, screenHistory:
+		case screenBookmarks:
+			return m.updateBookmarksScreen(msg)
+		case screenHistory:
 			return m.updateListScreen(msg)
 		case screenLinks:
 			return m.updateLinksScreen(msg)
@@ -761,13 +829,210 @@ func (m model) linkStatus() string {
 	return fmt.Sprintf("Link %d/%d: %s", m.linkModeIdx+1, len(m.links), m.links[m.linkModeIdx].TargetTitle)
 }
 
-func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	n := 0
-	if m.screen == screenBookmarks {
-		n = len(m.bookmarks)
-	} else {
-		n = len(m.history)
+func (m model) updateBookmarksScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.folderMode {
+		switch msg.String() {
+		case "esc":
+			m.folderMode = false
+			m.folderInput.Blur()
+			m.status = ""
+			return m, nil
+		case "enter":
+			name := strings.TrimSpace(m.folderInput.Value())
+			if name != "" {
+				if _, err := m.lib.Store.CreateFolder(m.ctx, 0, name); err != nil {
+					m.status = err.Error()
+					return m, nil
+				}
+			}
+			m.folderMode = false
+			m.folderInput.Blur()
+			m.status = "Folder created"
+			m.loading = true
+			return m, m.loadBookmarks()
+		default:
+			var cmd tea.Cmd
+			m.folderInput, cmd = m.folderInput.Update(msg)
+			return m, cmd
+		}
 	}
+	n := len(m.bookmarkRows)
+	switch msg.String() {
+	case "q", "esc", "h":
+		m.screen = screenHome
+		m.input.Focus()
+		return m, nil
+	case "up", "k":
+		m.selected--
+		if m.selected < 0 {
+			m.selected = max(0, n-1)
+		}
+	case "down", "j":
+		m.selected++
+		if m.selected >= n {
+			m.selected = 0
+		}
+	case "enter", "l":
+		row, ok := m.selectedBookmarkRow()
+		if !ok {
+			return m, nil
+		}
+		if row.IsFolder {
+			m.expanded[row.Folder.ID] = !m.expanded[row.Folder.ID]
+			m.rebuildBookmarkRows()
+			if m.selected >= len(m.bookmarkRows) {
+				m.selected = max(0, len(m.bookmarkRows)-1)
+			}
+			return m, nil
+		}
+		m.articleStack = nil
+		m.articleRoot = screenBookmarks
+		m.prev = screenBookmarks
+		m.loading = true
+		return m, m.openArticle(row.Entry.Slug, screenBookmarks)
+	case " ":
+		if row, ok := m.selectedBookmarkRow(); ok && row.IsFolder {
+			m.expanded[row.Folder.ID] = !m.expanded[row.Folder.ID]
+			m.rebuildBookmarkRows()
+		}
+	case "K":
+		return m.moveSelectedBookmark(-1)
+	case "J":
+		return m.moveSelectedBookmark(1)
+	case ">":
+		return m.indentSelectedBookmark()
+	case "<":
+		return m.outdentSelectedBookmark()
+	case "n":
+		m.folderMode = true
+		m.folderInput.SetValue("")
+		m.folderInput.Focus()
+		m.status = "New folder name, then Enter"
+	case "d":
+		row, ok := m.selectedBookmarkRow()
+		if !ok {
+			return m, nil
+		}
+		var err error
+		if row.IsFolder {
+			err = m.lib.Store.DeleteFolder(m.ctx, row.Folder.ID, true)
+		} else {
+			err = m.lib.Store.RemoveBookmarkEntry(m.ctx, row.Entry.EntryID)
+		}
+		if err != nil {
+			m.status = err.Error()
+			return m, nil
+		}
+		m.loading = true
+		return m, m.loadBookmarks()
+	case "?":
+		m.prev = m.screen
+		m.screen = screenHelp
+	}
+	return m, nil
+}
+
+func (m model) moveSelectedBookmark(delta int) (tea.Model, tea.Cmd) {
+	row, ok := m.selectedBookmarkRow()
+	if !ok {
+		return m, nil
+	}
+	var err error
+	if row.IsFolder {
+		if delta < 0 {
+			err = m.lib.Store.MoveFolderUp(m.ctx, row.Folder.ID)
+		} else {
+			err = m.lib.Store.MoveFolderDown(m.ctx, row.Folder.ID)
+		}
+	} else {
+		if delta < 0 {
+			err = m.lib.Store.MoveBookmarkEntryUp(m.ctx, row.Entry.EntryID)
+		} else {
+			err = m.lib.Store.MoveBookmarkEntryDown(m.ctx, row.Entry.EntryID)
+		}
+	}
+	if err != nil {
+		m.status = err.Error()
+		return m, nil
+	}
+	m.loading = true
+	return m, m.loadBookmarks()
+}
+
+func (m model) indentSelectedBookmark() (tea.Model, tea.Cmd) {
+	row, ok := m.selectedBookmarkRow()
+	if !ok {
+		return m, nil
+	}
+	var err error
+	if row.IsFolder {
+		var prev appmodel.BookmarkFolder
+		for _, f := range m.bookmarkFolders {
+			if f.ParentID == row.Folder.ParentID && f.Position < row.Folder.Position && f.ID != row.Folder.ID {
+				if prev.ID == 0 || f.Position > prev.Position {
+					prev = f
+				}
+			}
+		}
+		if prev.ID == 0 {
+			return m, nil
+		}
+		err = m.lib.Store.MoveFolder(m.ctx, row.Folder.ID, prev.ID)
+	} else {
+		var target appmodel.BookmarkFolder
+		for _, f := range m.bookmarkFolders {
+			if f.ParentID == row.Entry.FolderID {
+				if target.ID == 0 || f.Position > target.Position {
+					target = f
+				}
+			}
+		}
+		if target.ID == 0 {
+			return m, nil
+		}
+		err = m.lib.Store.MoveBookmarkEntry(m.ctx, row.Entry.EntryID, target.ID)
+	}
+	if err != nil {
+		m.status = err.Error()
+		return m, nil
+	}
+	m.loading = true
+	return m, m.loadBookmarks()
+}
+
+func (m model) outdentSelectedBookmark() (tea.Model, tea.Cmd) {
+	row, ok := m.selectedBookmarkRow()
+	if !ok {
+		return m, nil
+	}
+	byID := make(map[int64]appmodel.BookmarkFolder, len(m.bookmarkFolders))
+	for _, f := range m.bookmarkFolders {
+		byID[f.ID] = f
+	}
+	var err error
+	if row.IsFolder {
+		parent, ok := byID[row.Folder.ParentID]
+		if !ok || parent.ParentID == 0 {
+			return m, nil
+		}
+		err = m.lib.Store.MoveFolder(m.ctx, row.Folder.ID, parent.ParentID)
+	} else {
+		if row.Entry.FolderID == 0 {
+			return m, nil
+		}
+		parent := byID[row.Entry.FolderID]
+		err = m.lib.Store.MoveBookmarkEntry(m.ctx, row.Entry.EntryID, parent.ParentID)
+	}
+	if err != nil {
+		m.status = err.Error()
+		return m, nil
+	}
+	m.loading = true
+	return m, m.loadBookmarks()
+}
+
+func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.history)
 	switch msg.String() {
 	case "q", "esc", "h":
 		m.screen = screenHome
@@ -787,12 +1052,7 @@ func (m model) updateListScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if n == 0 {
 			return m, nil
 		}
-		var slug string
-		if m.screen == screenBookmarks {
-			slug = m.bookmarks[m.selected].Slug
-		} else {
-			slug = m.history[m.selected].Slug
-		}
+		slug := m.history[m.selected].Slug
 		m.articleStack = nil
 		m.articleRoot = m.screen
 		m.prev = m.screen
@@ -1135,7 +1395,7 @@ func (m model) viewHome() string {
 		b.WriteString("\n  " + lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("Recent: "+strings.Join(m.recentSearches, " · ")) + "\n")
 	}
 	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
-		"\n  Type to search, then press enter. Filters: title:, bookmarked:true, recent:7d\n"))
+		"\n  Type to search, then press enter. Filters: title:, bookmarked:true, folder:A/B, recent:7d\n"))
 	return b.String()
 }
 
@@ -1176,27 +1436,44 @@ func (m model) viewBookmarks() string {
 	if m.loading {
 		return "  Loading bookmarks…\n"
 	}
-	if len(m.bookmarks) == 0 {
+	if len(m.bookmarkRows) == 0 && !m.folderMode {
 		return "  No bookmarks yet.\n"
 	}
 	var b strings.Builder
 	b.WriteString("  Bookmarks\n\n")
 	height, width := m.termHeight(), m.termWidth()
-	perPage := listPageSize(height, m.status != "", true)
-	start, end := visibleWindow(len(m.bookmarks), m.selected, perPage)
+	perPage := listPageSize(height, m.status != "" || m.folderMode, true)
+	start, end := visibleWindow(len(m.bookmarkRows), m.selected, perPage)
 	if start > 0 {
 		b.WriteString(dimLine(fmt.Sprintf("  ↑ %d more above", start)))
 	}
 	for i := start; i < end; i++ {
-		title := truncate(m.bookmarks[i].Title, max(20, width-10))
-		line := "   " + title
+		row := m.bookmarkRows[i]
+		indent := strings.Repeat("  ", row.Depth)
+		var label string
+		if row.IsFolder {
+			marker := "▸"
+			if m.expanded[row.Folder.ID] {
+				marker = "▾"
+			}
+			label = indent + marker + " " + row.Folder.Name + "/"
+		} else {
+			label = indent + "  " + truncate(row.Entry.Title, max(12, width-12-row.Depth*2))
+			if row.Entry.Note != "" {
+				label += " — " + truncate(row.Entry.Note, 30)
+			}
+		}
+		line := "   " + label
 		if i == m.selected {
-			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + title)
+			line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("230")).Background(lipgloss.Color("24")).Render(" > " + label)
 		}
 		b.WriteString(line + "\n")
 	}
-	if end < len(m.bookmarks) {
-		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.bookmarks)-end)))
+	if end < len(m.bookmarkRows) {
+		b.WriteString(dimLine(fmt.Sprintf("  ↓ %d more below", len(m.bookmarkRows)-end)))
+	}
+	if m.folderMode {
+		b.WriteString("\n  New folder: " + m.folderInput.View() + "\n")
 	}
 	return b.String()
 }
@@ -1338,6 +1615,10 @@ func (m model) viewHelp() string {
   shift+space  page up (B also works in terminals without shift+space)
   ctrl+d/u     half-page scroll
   b            toggle bookmark
+  n            new bookmark folder (bookmarks screen)
+  J/K          reorder selected bookmark/folder
+  >/<          indent/outdent selected bookmark/folder
+  d            delete selected bookmark/folder
   c            copy article as Markdown
   e            export article as Markdown
   p            open print view
@@ -1360,7 +1641,9 @@ func (m model) hints() string {
 		return "s search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
 		return "s search · j/k scroll · t toc · ctrl+f find · l links · L list · h back · ctrl+q quit"
-	case screenBookmarks, screenHistory:
+	case screenBookmarks:
+		return "j/k select · enter open/toggle · J/K reorder · >/< indent · n folder · d delete · h back"
+	case screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:
 		return "j/k select · l open · f fetch · a all missing · m missing · / filter · h back"

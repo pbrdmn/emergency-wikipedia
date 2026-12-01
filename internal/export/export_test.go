@@ -59,13 +59,13 @@ func TestRenderText(t *testing.T) {
 	}
 }
 
-func TestRenderCollection(t *testing.T) {
+func TestRenderFolder(t *testing.T) {
 	articles := []model.Article{fixture(), fixture()}
-	data, ext, err := RenderCollection("Test Collection", articles, "md")
+	data, ext, err := RenderFolder("Test Collection", articles, "md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ext != "md" || !strings.Contains(string(data), "# Collection: Test Collection") || strings.Count(string(data), "# Test Article") != 2 {
+	if ext != "md" || !strings.Contains(string(data), "# Bookmarks: Test Collection") || strings.Count(string(data), "# Test Article") != 2 {
 		t.Fatalf("unexpected collection output:\n%s", data)
 	}
 }

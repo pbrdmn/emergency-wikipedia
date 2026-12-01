@@ -214,11 +214,24 @@ pre code { background: none; padding: 0; }
 .emergency-topic { display: block; background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; padding: .55rem .7rem; color: var(--fg); font-size: .9rem; }
 .emergency-topic:hover { border-color: var(--link); text-decoration: none; }
 .emergency-topic.missing { color: var(--muted); border-style: dashed; }
-.collection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .7rem; }
-.collection-card { display: flex; flex-direction: column; gap: .2rem; background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; padding: .8rem 1rem; color: var(--fg); }
-.collection-card:hover { border-color: var(--link); text-decoration: none; }
-.collection-card span { color: var(--muted); font-size: .8rem; }
-.collection-add input[type="text"] { border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: .3rem; padding: .35rem .5rem; font: inherit; font-size: .82rem; width: 11rem; }
+.bookmark-toolbar { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-bottom: 1rem; }
+.bookmark-toolbar input[type="search"], .bookmark-toolbar input[type="text"], .bookmark-toolbar select,
+.bookmark-add input[type="text"] { border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: .3rem; padding: .35rem .5rem; font: inherit; font-size: .82rem; }
+.bookmark-add input[type="text"] { width: 10rem; }
+.bookmark-tree, .bookmark-children, .bookmark-list { list-style: none; margin: 0; padding-left: 0; }
+.bookmark-children { padding-left: 1.1rem; border-left: 1px solid var(--border); margin-left: .35rem; }
+.bookmark-folder { margin: .35rem 0; }
+.folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.folder-name { font-weight: 600; }
+.folder-name.root { color: var(--muted); font-weight: 500; }
+.bookmark-list { margin: .25rem 0 .35rem 1rem; }
+.bookmark-entry { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .2rem 0; }
+.bookmark-entry-main { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; }
+.folder-actions, .entry-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.folder-actions summary, .entry-actions summary { cursor: pointer; color: var(--muted); font-size: .78rem; }
+.folder-actions form, .entry-actions form { display: inline-flex; gap: .3rem; align-items: center; }
+.folder-actions input[type="text"], .folder-actions select, .entry-actions select { border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: .3rem; padding: .2rem .35rem; font: inherit; font-size: .76rem; }
+.export-links { display: inline-flex; gap: .5rem; font-size: .78rem; }
 .job-progress { height: .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 1rem 0; }
 .job-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
 .job-progress.small { height: .4rem; margin: .35rem 0 0; max-width: 420px; }

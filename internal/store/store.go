@@ -77,6 +77,13 @@ func (s *Store) migrate() error {
 		_, _ = s.db.Exec(`DROP TRIGGER IF EXISTS articles_au`)
 		_, _ = s.db.Exec(`DROP TABLE IF EXISTS articles_fts`)
 	}
+	// The bookmark tree migration replaces the old flat bookmarks and
+	// collections tables. Keep a consistent copy of the database first.
+	if version < 7 && s.dbPath != ":memory:" && (s.hasTable("bookmarks") || s.hasTable("collections")) {
+		if _, err := s.backup(version); err != nil {
+			return fmt.Errorf("backup before bookmark migration: %w", err)
+		}
+	}
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
@@ -97,11 +104,184 @@ func (s *Store) migrate() error {
 			}
 		}
 	}
-	if !s.hasColumn("bookmarks", "folder") {
+	if s.hasTable("bookmarks") && !s.hasColumn("bookmarks", "folder") {
 		_, _ = s.db.Exec(`ALTER TABLE bookmarks ADD COLUMN folder TEXT NOT NULL DEFAULT ''`)
 	}
-	_, _ = s.db.Exec(`PRAGMA user_version = 6`)
+	if version < 7 {
+		if err := s.migrateBookmarkTree(); err != nil {
+			return fmt.Errorf("migrate bookmark tree: %w", err)
+		}
+	}
+	_, _ = s.db.Exec(`PRAGMA user_version = 7`)
 	return nil
+}
+
+func (s *Store) hasTable(table string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n)
+	return err == nil && n > 0
+}
+
+// backup writes a consistent copy of the database using VACUUM INTO.
+func (s *Store) backup(version int) (string, error) {
+	if s.dbPath == "" || s.dbPath == ":memory:" {
+		return "", nil
+	}
+	stamp := time.Now().UTC().Format("20060102-150405.000000000")
+	path := fmt.Sprintf("%s.bak-v%d-%s", s.dbPath, version, stamp)
+	if _, err := s.db.Exec(`VACUUM INTO ?`, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// migrateBookmarkTree folds the legacy flat bookmarks and named collections
+// into bookmark_folders and bookmark_entries, then drops the old tables.
+func (s *Store) migrateBookmarkTree() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	folderIDs := map[string]int64{}
+	positions := map[int64]int{}
+
+	ensureRoot := func(name, createdAt string) (int64, error) {
+		if name == "" {
+			return 0, nil
+		}
+		key := strings.ToLower(name)
+		if id, ok := folderIDs[key]; ok {
+			return id, nil
+		}
+		var id int64
+		err := tx.QueryRow(`SELECT id FROM bookmark_folders WHERE parent_id=0 AND name=? COLLATE NOCASE`, name).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			if createdAt == "" {
+				createdAt = now
+			}
+			res, err := tx.Exec(`INSERT INTO bookmark_folders(parent_id,name,position,created_at) VALUES(0,?,?,?)`,
+				name, positions[0], createdAt)
+			if err != nil {
+				return 0, err
+			}
+			id, err = res.LastInsertId()
+			if err != nil {
+				return 0, err
+			}
+			positions[0]++
+		} else if err != nil {
+			return 0, err
+		}
+		folderIDs[key] = id
+		return id, nil
+	}
+
+	insertEntry := func(articleID, folderID int64, note, createdAt string) error {
+		if createdAt == "" {
+			createdAt = now
+		}
+		pos := positions[folderID]
+		res, err := tx.Exec(`INSERT OR IGNORE INTO bookmark_entries(article_id,folder_id,note,position,created_at) VALUES(?,?,?,?,?)`,
+			articleID, folderID, note, pos, createdAt)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			positions[folderID] = pos + 1
+		}
+		return nil
+	}
+
+	collectionFolders := map[int64]int64{}
+	if s.hasTable("collections") {
+		rows, err := tx.Query(`SELECT id,name,created_at FROM collections ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			var name, createdAt string
+			if err := rows.Scan(&id, &name, &createdAt); err != nil {
+				rows.Close()
+				return err
+			}
+			fid, err := ensureRoot(name, createdAt)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			collectionFolders[id] = fid
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	if s.hasTable("collection_items") {
+		rows, err := tx.Query(`SELECT collection_id,article_id,added_at FROM collection_items ORDER BY collection_id,added_at,article_id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var collectionID, articleID int64
+			var addedAt string
+			if err := rows.Scan(&collectionID, &articleID, &addedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			fid := collectionFolders[collectionID]
+			if err := insertEntry(articleID, fid, "", addedAt); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	if s.hasTable("bookmarks") {
+		rows, err := tx.Query(`SELECT article_id,note,folder,created_at FROM bookmarks ORDER BY created_at,article_id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var articleID int64
+			var note, folder, createdAt string
+			if err := rows.Scan(&articleID, &note, &folder, &createdAt); err != nil {
+				rows.Close()
+				return err
+			}
+			fid := int64(0)
+			if strings.TrimSpace(folder) != "" {
+				fid, err = ensureRoot(strings.TrimSpace(folder), createdAt)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+			}
+			if err := insertEntry(articleID, fid, note, createdAt); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	for _, table := range []string{"collection_items", "collections", "bookmarks"} {
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS ` + table); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) hasColumn(table, column string) bool {
@@ -525,7 +705,7 @@ type SearchFilter struct {
 	TitleOnly  bool
 	Bookmarked bool
 	RecentDays int
-	Collection string
+	Folder     string
 }
 
 func (s *Store) FuzzyTitles(ctx context.Context, editionID int64, q string, limit int) ([]model.SearchResult, error) {
@@ -599,20 +779,30 @@ func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titl
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	folderIDs, err := s.FolderIDsForPath(ctx, f.Folder)
+	if err != nil {
+		return nil, err
+	}
 	if titleQuery != "" {
 		like := "%" + titleQuery + "%"
 		clauses := []string{"a.edition_id=?", "a.active=1", "a.title LIKE ? COLLATE NOCASE"}
 		args := []any{editionID, like}
 		if f.Bookmarked {
-			clauses = append(clauses, "EXISTS(SELECT 1 FROM bookmarks b WHERE b.article_id=a.id)")
+			clauses = append(clauses, "EXISTS(SELECT 1 FROM bookmark_entries be WHERE be.article_id=a.id)")
 		}
 		if f.RecentDays > 0 {
 			clauses = append(clauses, "EXISTS(SELECT 1 FROM history h WHERE h.article_id=a.id AND h.last_viewed_at>=?)")
 			args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
 		}
-		if f.Collection != "" {
-			clauses = append(clauses, "EXISTS(SELECT 1 FROM collection_items ci JOIN collections c ON c.id=ci.collection_id WHERE ci.article_id=a.id AND c.name=? COLLATE NOCASE)")
-			args = append(args, f.Collection)
+		if f.Folder != "" {
+			if len(folderIDs) == 0 {
+				clauses = append(clauses, "0")
+			} else {
+				clauses = append(clauses, "EXISTS(SELECT 1 FROM bookmark_entries be WHERE be.article_id=a.id AND be.folder_id IN ("+placeholders(len(folderIDs))+"))")
+				for _, id := range folderIDs {
+					args = append(args, id)
+				}
+			}
 		}
 		args = append(args, limit, offset)
 		rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,a.title FROM articles a WHERE `+strings.Join(clauses, " AND ")+` ORDER BY length(a.title) LIMIT ? OFFSET ?`, args...)
@@ -637,17 +827,22 @@ func (s *Store) SearchAdvanced(ctx context.Context, editionID int64, match, titl
 	clauses := []string{"articles_fts MATCH ?", "a.edition_id=?", "a.active=1"}
 	args := []any{match, editionID}
 	if f.Bookmarked {
-		joins += " JOIN bookmarks bm ON bm.article_id=a.id"
+		joins += " JOIN bookmark_entries bm ON bm.article_id=a.id"
 	}
 	if f.RecentDays > 0 {
 		joins += " JOIN history h ON h.article_id=a.id"
 		clauses = append(clauses, "h.last_viewed_at>=?")
 		args = append(args, time.Now().AddDate(0, 0, -f.RecentDays).UTC().Format(time.RFC3339))
 	}
-	if f.Collection != "" {
-		joins += " JOIN collection_items ci ON ci.article_id=a.id JOIN collections c ON c.id=ci.collection_id"
-		clauses = append(clauses, "c.name=? COLLATE NOCASE")
-		args = append(args, f.Collection)
+	if f.Folder != "" {
+		if len(folderIDs) == 0 {
+			clauses = append(clauses, "0")
+		} else {
+			clauses = append(clauses, "EXISTS(SELECT 1 FROM bookmark_entries be WHERE be.article_id=a.id AND be.folder_id IN ("+placeholders(len(folderIDs))+"))")
+			for _, id := range folderIDs {
+				args = append(args, id)
+			}
+		}
 	}
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count,
@@ -885,44 +1080,550 @@ func (s *Store) ToggleBookmark(ctx context.Context, articleID int64) (bool, erro
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmarks WHERE article_id=?`, articleID).Scan(&exists)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_entries WHERE article_id=?`, articleID).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
 	if exists > 0 {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE article_id=?`, articleID)
+		_, err = s.db.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE article_id=?`, articleID)
 		return false, err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO bookmarks(article_id,created_at) VALUES(?,?)`, articleID, time.Now().UTC().Format(time.RFC3339))
+	pos := nextPosition(ctx, s.db, "bookmark_entries", 0)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO bookmark_entries(article_id,folder_id,note,position,created_at) VALUES(?,0,'',?,?)`,
+		articleID, pos, time.Now().UTC().Format(time.RFC3339))
 	return true, err
 }
 
 func (s *Store) IsBookmarked(ctx context.Context, articleID int64) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmarks WHERE article_id=?`, articleID).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_entries WHERE article_id=?`, articleID).Scan(&n)
 	return n > 0, err
 }
 
+// Bookmark is an article placement in the bookmark tree.
 type Bookmark struct {
 	model.SearchResult
-	CreatedAt string
+	EntryID   int64
+	FolderID  int64
 	Folder    string
 	Note      string
+	Position  int
+	CreatedAt string
 }
 
+// SetBookmark keeps the legacy single-placement semantics: the article is
+// moved to the given folder path (or the root) and any other placements are
+// removed.
 func (s *Store) SetBookmark(ctx context.Context, articleID int64, folder, note string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO bookmarks(article_id,note,folder,created_at) VALUES(?,?,?,?)
-		ON CONFLICT(article_id) DO UPDATE SET note=excluded.note, folder=excluded.folder`, articleID, note, folder, time.Now().UTC().Format(time.RFC3339))
+	folderID, err := s.ensureFolderPathLocked(ctx, folder)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE article_id=?`, articleID); err != nil {
+		return err
+	}
+	pos := nextPosition(ctx, s.db, "bookmark_entries", folderID)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO bookmark_entries(article_id,folder_id,note,position,created_at) VALUES(?,?,?,?,?)`,
+		articleID, folderID, note, pos, time.Now().UTC().Format(time.RFC3339))
 	return err
+}
+
+// AddBookmarkEntry adds an article placement to a folder, keeping any other
+// placements. Adding the same article to the same folder updates its note.
+func (s *Store) AddBookmarkEntry(ctx context.Context, articleID, folderID int64, note string) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if folderID != 0 {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_folders WHERE id=?`, folderID).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			return 0, fmt.Errorf("folder %d does not exist", folderID)
+		}
+	}
+	pos := nextPosition(ctx, s.db, "bookmark_entries", folderID)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bookmark_entries(article_id,folder_id,note,position,created_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(article_id,folder_id) DO UPDATE SET note=excluded.note`,
+		articleID, folderID, note, pos, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM bookmark_entries WHERE article_id=? AND folder_id=?`, articleID, folderID).Scan(&id)
+	return id, err
 }
 
 func (s *Store) RemoveBookmark(ctx context.Context, articleID int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE article_id=?`, articleID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE article_id=?`, articleID)
 	return err
+}
+
+func (s *Store) RemoveBookmarkEntry(ctx context.Context, entryID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE id=?`, entryID)
+	return err
+}
+
+// MoveBookmarkEntry moves a placement to another folder. If the article is
+// already present in the target folder, the source placement is removed.
+func (s *Store) MoveBookmarkEntry(ctx context.Context, entryID, folderID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var articleID, oldFolder int64
+	if err := s.db.QueryRowContext(ctx, `SELECT article_id,folder_id FROM bookmark_entries WHERE id=?`, entryID).Scan(&articleID, &oldFolder); err != nil {
+		return err
+	}
+	if oldFolder == folderID {
+		return nil
+	}
+	if folderID != 0 {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_folders WHERE id=?`, folderID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("folder %d does not exist", folderID)
+		}
+	}
+	var existing int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM bookmark_entries WHERE article_id=? AND folder_id=?`, articleID, folderID).Scan(&existing)
+	if err == nil && existing != 0 {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE id=?`, entryID)
+		return err
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	pos := nextPosition(ctx, s.db, "bookmark_entries", folderID)
+	_, err = s.db.ExecContext(ctx, `UPDATE bookmark_entries SET folder_id=?, position=? WHERE id=?`, folderID, pos, entryID)
+	return err
+}
+
+func (s *Store) MoveBookmarkEntryUp(ctx context.Context, entryID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.moveEntryLocked(ctx, entryID, -1)
+}
+
+func (s *Store) MoveBookmarkEntryDown(ctx context.Context, entryID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.moveEntryLocked(ctx, entryID, 1)
+}
+
+func (s *Store) moveEntryLocked(ctx context.Context, entryID int64, delta int) error {
+	var folderID int64
+	var pos int
+	if err := s.db.QueryRowContext(ctx, `SELECT folder_id,position FROM bookmark_entries WHERE id=?`, entryID).Scan(&folderID, &pos); err != nil {
+		return err
+	}
+	op, order := "<", "DESC"
+	if delta > 0 {
+		op, order = ">", "ASC"
+	}
+	var otherID int64
+	var otherPos int
+	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,position FROM bookmark_entries WHERE folder_id=? AND position %s ? ORDER BY position %s LIMIT 1`, op, order), folderID, pos).Scan(&otherID, &otherPos)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE bookmark_entries SET position=? WHERE id=?`, otherPos, entryID); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE bookmark_entries SET position=? WHERE id=?`, pos, otherID)
+	return err
+}
+
+func (s *Store) Bookmarks(ctx context.Context) ([]Bookmark, error) {
+	folders, err := s.BookmarkFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]model.BookmarkFolder, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT be.id,be.article_id,be.folder_id,be.note,be.position,be.created_at,
+		       a.title,a.slug,a.word_count
+		FROM bookmark_entries be JOIN articles a ON a.id=be.article_id
+		ORDER BY be.folder_id,be.position,be.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Bookmark
+	for rows.Next() {
+		var b Bookmark
+		if err := rows.Scan(&b.EntryID, &b.ID, &b.FolderID, &b.Note, &b.Position, &b.CreatedAt,
+			&b.Title, &b.Slug, &b.WordCount); err != nil {
+			return nil, err
+		}
+		b.Folder = folderPathFromMap(byID, b.FolderID)
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Folder != out[j].Folder {
+			return out[i].Folder < out[j].Folder
+		}
+		if out[i].Position != out[j].Position {
+			return out[i].Position < out[j].Position
+		}
+		return out[i].Title < out[j].Title
+	})
+	return out, nil
+}
+
+func (s *Store) BookmarkFolders(ctx context.Context) ([]model.BookmarkFolder, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,position,created_at FROM bookmark_folders ORDER BY parent_id,position,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.BookmarkFolder
+	for rows.Next() {
+		var f model.BookmarkFolder
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.Position, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) FolderPath(ctx context.Context, folderID int64) (string, error) {
+	if folderID == 0 {
+		return "", nil
+	}
+	folders, err := s.BookmarkFolders(ctx)
+	if err != nil {
+		return "", err
+	}
+	byID := make(map[int64]model.BookmarkFolder, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	return folderPathFromMap(byID, folderID), nil
+}
+
+// EnsureFolderPath creates any missing folders in a slash-separated path.
+func (s *Store) EnsureFolderPath(ctx context.Context, path string) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.ensureFolderPathLocked(ctx, path)
+}
+
+func (s *Store) ensureFolderPathLocked(ctx context.Context, path string) (int64, error) {
+	parent := int64(0)
+	for _, name := range splitFolderPath(path) {
+		var id int64
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM bookmark_folders WHERE parent_id=? AND name=? COLLATE NOCASE`, parent, name).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			pos := nextPosition(ctx, s.db, "bookmark_folders", parent)
+			res, err := s.db.ExecContext(ctx, `INSERT INTO bookmark_folders(parent_id,name,position,created_at) VALUES(?,?,?,?)`,
+				parent, name, pos, time.Now().UTC().Format(time.RFC3339))
+			if err != nil {
+				return 0, err
+			}
+			id, err = res.LastInsertId()
+			if err != nil {
+				return 0, err
+			}
+		} else if err != nil {
+			return 0, err
+		}
+		parent = id
+	}
+	return parent, nil
+}
+
+func (s *Store) CreateFolder(ctx context.Context, parentID int64, name string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("folder name is required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if parentID != 0 {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_folders WHERE id=?`, parentID).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			return 0, fmt.Errorf("parent folder %d does not exist", parentID)
+		}
+	}
+	pos := nextPosition(ctx, s.db, "bookmark_folders", parentID)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO bookmark_folders(parent_id,name,position,created_at) VALUES(?,?,?,?)`,
+		parentID, name, pos, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) RenameFolder(ctx context.Context, folderID int64, name string) error {
+	name = strings.TrimSpace(name)
+	if folderID == 0 || name == "" {
+		return fmt.Errorf("invalid folder rename")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `UPDATE bookmark_folders SET name=? WHERE id=?`, name, folderID)
+	return err
+}
+
+// MoveFolder reparents a folder. Moving a folder inside itself or one of its
+// descendants is rejected.
+func (s *Store) MoveFolder(ctx context.Context, folderID, newParentID int64) error {
+	if folderID == 0 {
+		return fmt.Errorf("cannot move the bookmark root")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	folders, err := s.folderMapLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := folders[folderID]; !ok {
+		return fmt.Errorf("folder %d does not exist", folderID)
+	}
+	if newParentID != 0 {
+		if _, ok := folders[newParentID]; !ok {
+			return fmt.Errorf("parent folder %d does not exist", newParentID)
+		}
+	}
+	for id := newParentID; id != 0; id = folders[id].ParentID {
+		if id == folderID {
+			return fmt.Errorf("cannot move a folder inside itself")
+		}
+	}
+	pos := nextPosition(ctx, s.db, "bookmark_folders", newParentID)
+	_, err = s.db.ExecContext(ctx, `UPDATE bookmark_folders SET parent_id=?,position=? WHERE id=?`, newParentID, pos, folderID)
+	return err
+}
+
+func (s *Store) MoveFolderUp(ctx context.Context, folderID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.moveFolderLocked(ctx, folderID, -1)
+}
+
+func (s *Store) MoveFolderDown(ctx context.Context, folderID int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.moveFolderLocked(ctx, folderID, 1)
+}
+
+func (s *Store) moveFolderLocked(ctx context.Context, folderID int64, delta int) error {
+	if folderID == 0 {
+		return nil
+	}
+	var parentID int64
+	var pos int
+	if err := s.db.QueryRowContext(ctx, `SELECT parent_id,position FROM bookmark_folders WHERE id=?`, folderID).Scan(&parentID, &pos); err != nil {
+		return err
+	}
+	op, order := "<", "DESC"
+	if delta > 0 {
+		op, order = ">", "ASC"
+	}
+	var otherID int64
+	var otherPos int
+	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,position FROM bookmark_folders WHERE parent_id=? AND position %s ? ORDER BY position %s LIMIT 1`, op, order), parentID, pos).Scan(&otherID, &otherPos)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE bookmark_folders SET position=? WHERE id=?`, otherPos, folderID); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE bookmark_folders SET position=? WHERE id=?`, pos, otherID)
+	return err
+}
+
+// DeleteFolder removes a folder and all of its descendants and bookmark
+// placements. When recursive is false a non-empty folder is left untouched.
+func (s *Store) DeleteFolder(ctx context.Context, folderID int64, recursive bool) error {
+	if folderID == 0 {
+		return fmt.Errorf("cannot delete the bookmark root")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	folders, err := s.folderMapLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := folders[folderID]; !ok {
+		return fmt.Errorf("folder %d does not exist", folderID)
+	}
+	ids := descendantIDs(folders, folderID)
+	if !recursive {
+		var n int
+		for _, id := range ids {
+			if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_entries WHERE folder_id=?`, id).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("folder is not empty")
+			}
+		}
+		if len(ids) > 1 {
+			return fmt.Errorf("folder has subfolders")
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bookmark_entries WHERE folder_id=?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bookmark_folders WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// FolderEntries returns bookmark placements in a folder, optionally including
+// all descendant folders.
+func (s *Store) FolderEntries(ctx context.Context, folderID int64, recursive bool) ([]Bookmark, error) {
+	ids := []int64{folderID}
+	if recursive && folderID != 0 {
+		folders, err := s.folderMapLocked(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids = descendantIDs(folders, folderID)
+	}
+	all, err := s.Bookmarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	var out []Bookmark
+	for _, b := range all {
+		if allowed[b.FolderID] {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+// FolderIDsForPath resolves a slash-separated folder path to the folder and
+// all of its descendants.
+func (s *Store) FolderIDsForPath(ctx context.Context, path string) ([]int64, error) {
+	path = strings.Trim(path, "/ ")
+	if path == "" {
+		return nil, nil
+	}
+	parent := int64(0)
+	for _, name := range splitFolderPath(path) {
+		var id int64
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM bookmark_folders WHERE parent_id=? AND name=? COLLATE NOCASE`, parent, name).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		parent = id
+	}
+	folders, err := s.folderMapLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return descendantIDs(folders, parent), nil
+}
+
+func (s *Store) folderMapLocked(ctx context.Context) (map[int64]model.BookmarkFolder, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,position,created_at FROM bookmark_folders`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]model.BookmarkFolder)
+	for rows.Next() {
+		var f model.BookmarkFolder
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.Position, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out[f.ID] = f
+	}
+	return out, rows.Err()
+}
+
+func splitFolderPath(path string) []string {
+	var out []string
+	for _, part := range strings.Split(path, "/") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func folderPathFromMap(folders map[int64]model.BookmarkFolder, id int64) string {
+	var names []string
+	seen := map[int64]bool{}
+	for id != 0 {
+		if seen[id] {
+			break
+		}
+		seen[id] = true
+		f, ok := folders[id]
+		if !ok {
+			break
+		}
+		names = append(names, f.Name)
+		id = f.ParentID
+	}
+	for i, j := 0, len(names)-1; i < j; i, j = i+1, j-1 {
+		names[i], names[j] = names[j], names[i]
+	}
+	return strings.Join(names, "/")
+}
+
+func descendantIDs(folders map[int64]model.BookmarkFolder, root int64) []int64 {
+	out := []int64{root}
+	for i := 0; i < len(out); i++ {
+		for id, f := range folders {
+			if f.ParentID == out[i] {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+func nextPosition(ctx context.Context, db *sql.DB, table string, parent int64) int {
+	column := "folder_id"
+	if table == "bookmark_folders" {
+		column = "parent_id"
+	}
+	var pos int
+	_ = db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COALESCE(MAX(position),-1)+1 FROM %s WHERE %s=?`, table, column), parent).Scan(&pos)
+	return pos
 }
 
 func (s *Store) RelatedArticles(ctx context.Context, articleID int64, limit int) ([]model.Backlink, error) {
@@ -945,25 +1646,6 @@ func (s *Store) RelatedArticles(ctx context.Context, articleID int64, limit int)
 		var b model.Backlink
 		var overlap int
 		if err := rows.Scan(&b.ID, &b.Title, &b.Slug, &overlap); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) Bookmarks(ctx context.Context) ([]Bookmark, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id,a.title,a.slug,a.word_count,b.created_at,b.folder,b.note FROM bookmarks b
-		JOIN articles a ON a.id=b.article_id ORDER BY b.folder, b.created_at DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Bookmark
-	for rows.Next() {
-		var b Bookmark
-		if err := rows.Scan(&b.ID, &b.Title, &b.Slug, &b.WordCount, &b.CreatedAt, &b.Folder, &b.Note); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -1013,7 +1695,7 @@ func (s *Store) Stats(ctx context.Context, edition model.Edition) (model.Stats, 
 	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM articles WHERE edition_id=? AND active=1`, edition.ID).Scan(&st.Articles)
 	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE source_id IN (SELECT id FROM articles WHERE edition_id=?)`, edition.ID).Scan(&st.Links)
 	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE target_id IS NOT NULL AND source_id IN (SELECT id FROM articles WHERE edition_id=?)`, edition.ID).Scan(&st.Resolved)
-	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmarks`).Scan(&st.Bookmarks)
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM bookmark_entries`).Scan(&st.Bookmarks)
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(word_count),0) FROM articles WHERE edition_id=? AND active=1`, edition.ID).Scan(&st.Words)
 	if fi, err := os.Stat(s.dbPath); err == nil {
 		st.DBBytes = fi.Size()
@@ -1099,69 +1781,6 @@ func (s *Store) JobTitles(j model.Job) []string {
 	return titles
 }
 
-func (s *Store) AddToCollection(ctx context.Context, name string, articleID int64) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO collections(name,created_at) VALUES(?,?) ON CONFLICT(name) DO NOTHING`, name, time.Now().UTC().Format(time.RFC3339))
-	if err != nil {
-		return err
-	}
-	var id int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM collections WHERE name=?`, name).Scan(&id); err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO collection_items(collection_id,article_id,added_at) VALUES(?,?,?)`, id, articleID, time.Now().UTC().Format(time.RFC3339))
-	return err
-}
-
-func (s *Store) DeleteCollection(ctx context.Context, name string) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM collections WHERE name=?`, name)
-	return err
-}
-
-func (s *Store) RemoveFromCollection(ctx context.Context, name string, articleID int64) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM collection_items WHERE collection_id=(SELECT id FROM collections WHERE name=?) AND article_id=?`, name, articleID)
-	return err
-}
-
-func (s *Store) Collections(ctx context.Context) ([]model.Collection, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.created_at,count(ci.article_id) FROM collections c LEFT JOIN collection_items ci ON ci.collection_id=c.id GROUP BY c.id ORDER BY c.name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Collection
-	for rows.Next() {
-		var c model.Collection
-		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) CollectionItems(ctx context.Context, name string) ([]model.SearchResult, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.title,a.slug,a.word_count FROM collection_items ci JOIN collections c ON c.id=ci.collection_id JOIN articles a ON a.id=ci.article_id WHERE c.name=? ORDER BY ci.added_at, a.title`, name)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.SearchResult
-	for rows.Next() {
-		var r model.SearchResult
-		if err := rows.Scan(&r.ID, &r.Title, &r.Slug, &r.WordCount); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) CountRunningJobs(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE status IN ('queued','running')`).Scan(&n)
@@ -1186,6 +1805,13 @@ func (s *Store) RecentJobs(ctx context.Context, limit int) ([]model.Job, error) 
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
 func normalizeSnippet(s string) string {

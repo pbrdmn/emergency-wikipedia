@@ -29,7 +29,8 @@ wiki serve         # web UI at http://127.0.0.1:8080
   missing-article placeholders.
 - **Terminal UI** with search, reading, a filtered link picker with fetch-on-demand,
   bookmarks, history, copy, Markdown export and print view.
-- **Web UI** with HTMX search, responsive layout, dark/light themes, bookmarking,
+- **Web UI** with HTMX search, responsive layout, dark/light themes, hierarchical
+  bookmark folders,
   copy and export buttons.
 - **Offline-first**: no CDN, no remote assets, no background network access while
   reading.
@@ -210,8 +211,11 @@ Search supports filters:
 title:netflix
 bookmarked:true
 recent:7d
-collection:Emergency
+folder:Emergency medicine/CPR
 ```
+
+`folder:` matches a folder path and its subfolders. `collection:NAME` is kept
+as a temporary alias for older searches.
 
 Searches with no results fall back to typo-tolerant title suggestions.
 
@@ -242,26 +246,34 @@ skipped.
 The selected article is normalized, indexed, linked, and stored in the same
 edition. Search result lists are cached in SQLite for offline reuse.
 
-### Collections
+### Bookmark folders
 
-Collections can be managed from the web UI or the CLI. The web article page has
-an “Add to collection” field; `/collections` lists collections, items, exports
-and delete actions.
-
-```bash
-wiki collection add "Emergency medicine" "Cardiopulmonary resuscitation" "First aid"
-wiki collection list
-wiki collection show "Emergency medicine"
-wiki collection remove "Emergency medicine" "First aid"
-```
-
-Export a whole collection:
+Bookmarks live in one hierarchical tree. Folders can be nested to any depth, and
+an article may appear in more than one folder. Each folder has a manual order,
+and the web UI supports moving, renaming and deleting folders and bookmarks as
+well as folder export and search within bookmarks.
 
 ```bash
-wiki export --collection "Emergency medicine" --format md --out emergency.md
-wiki export --collection "Emergency medicine" --format html
-wiki export --collection "Emergency medicine" --format epub --out emergency.epub
+wiki folder create "Emergency medicine"
+wiki folder create "Emergency medicine/CPR"
+wiki folder list
+wiki folder show "Emergency medicine"
+wiki folder rename "Emergency medicine/CPR" "Cardiopulmonary resuscitation"
+wiki folder move "Emergency medicine/CPR" "Emergency medicine"
+wiki folder remove "Emergency medicine/CPR" --recursive
 ```
+
+Export a folder and all of its subfolders:
+
+```bash
+wiki export --folder "Emergency medicine" --format md --out emergency.md
+wiki export --folder "Emergency medicine" --format html
+wiki export --folder "Emergency medicine" --format epub --out emergency.epub
+```
+
+Opening `/collections` redirects to the unified `/bookmarks` page. Existing
+flat bookmark folders and collections are migrated automatically on first open,
+and a timestamped database backup is written before the migration.
 
 ### Export and print
 
@@ -279,10 +291,17 @@ browser. Use the browser's print dialog for PDF or paper output.
 ```bash
 wiki bookmark add "Black hole"
 wiki bookmark add "Sepsis" --folder "Emergency medicine" --note "Check antibiotics"
-wiki bookmark list
+wiki bookmark add "CPR" --folder "Emergency medicine/CPR"
+wiki bookmark list --tree
+wiki bookmark move "CPR" --from "Emergency medicine/CPR" --folder "Emergency medicine"
 wiki bookmark remove "Black hole"
+wiki bookmark remove "Sepsis" --folder "Emergency medicine"
 wiki history
 ```
+
+The TUI has the same tree. Press `Ctrl+B` to open it, `Enter` to open or
+expand, `J`/`K` to reorder, `>`/`<` to indent/outdent, `n` to create a folder
+and `d` to delete the selected folder or bookmark.
 
 The web reader restores your previous scroll position, shows citation previews,
 and lists related articles based on shared links.

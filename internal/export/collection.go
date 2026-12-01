@@ -8,12 +8,13 @@ import (
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
 )
 
-// RenderCollection exports several articles as one Markdown, text or HTML file.
-func RenderCollection(name string, articles []model.Article, format string) ([]byte, string, error) {
+// RenderFolder exports several articles from a bookmark folder as one
+// Markdown, text, HTML or EPUB file.
+func RenderFolder(name string, articles []model.Article, format string) ([]byte, string, error) {
 	switch strings.ToLower(format) {
 	case "md", "markdown":
 		var b strings.Builder
-		b.WriteString("# Collection: " + name + "\n\n")
+		b.WriteString("# Bookmarks: " + name + "\n\n")
 		for _, a := range articles {
 			md, err := Markdown(a)
 			if err != nil {
@@ -25,7 +26,7 @@ func RenderCollection(name string, articles []model.Article, format string) ([]b
 		return []byte(b.String()), "md", nil
 	case "txt", "text":
 		var b strings.Builder
-		b.WriteString("Collection: " + name + "\n\n")
+		b.WriteString("Bookmarks: " + name + "\n\n")
 		for _, a := range articles {
 			b.WriteString(a.Title + "\n" + strings.Repeat("=", len(a.Title)) + "\n\n")
 			b.WriteString(a.Text)
@@ -41,7 +42,7 @@ func RenderCollection(name string, articles []model.Article, format string) ([]b
 		b.WriteString(`<!doctype html><html><head><meta charset="utf-8"><title>`)
 		b.WriteString(stdhtml.EscapeString(name))
 		b.WriteString(` — Emergency Wikipedia</title><style>` + embeddedCSS + `</style></head><body><main>`)
-		b.WriteString("<h1>Collection: " + stdhtml.EscapeString(name) + "</h1>")
+		b.WriteString("<h1>Bookmarks: " + stdhtml.EscapeString(name) + "</h1>")
 		for _, a := range articles {
 			b.WriteString("<article><h2>" + stdhtml.EscapeString(a.Title) + "</h2>")
 			b.WriteString(a.HTML)
@@ -50,6 +51,6 @@ func RenderCollection(name string, articles []model.Article, format string) ([]b
 		b.WriteString("</main></body></html>")
 		return []byte(b.String()), "html", nil
 	default:
-		return nil, "", fmt.Errorf("unsupported collection format %q", format)
+		return nil, "", fmt.Errorf("unsupported folder format %q", format)
 	}
 }

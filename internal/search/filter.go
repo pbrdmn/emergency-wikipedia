@@ -9,7 +9,7 @@ type Filter struct {
 	TitleOnly  bool
 	Bookmarked bool
 	RecentDays int
-	Collection string
+	Folder     string
 }
 
 // ParseFilters extracts supported search operators and returns the remaining
@@ -17,6 +17,7 @@ type Filter struct {
 //
 //	title:foo        title-only search
 //	bookmarked:true  only bookmarked articles
+//	folder:A/B       only bookmarks in a folder path (collection: is an alias)
 //	recent:7d        only articles read in the last 7 days
 func ParseFilters(input string) (string, string, Filter) {
 	var body, title []string
@@ -33,10 +34,14 @@ func ParseFilters(input string) (string, string, Filter) {
 		case strings.HasPrefix(lower, "bookmarked:"):
 			v := strings.ToLower(strings.TrimSpace(field[len("bookmarked:"):]))
 			f.Bookmarked = v == "1" || v == "true" || v == "yes"
-		case strings.HasPrefix(lower, "collection:"):
-			v := strings.TrimSpace(field[len("collection:"):])
+		case strings.HasPrefix(lower, "folder:"), strings.HasPrefix(lower, "collection:"):
+			key := "folder:"
+			if strings.HasPrefix(lower, "collection:") {
+				key = "collection:"
+			}
+			v := strings.TrimSpace(field[len(key):])
 			if v != "" {
-				f.Collection = v
+				f.Folder = v
 			}
 		case strings.HasPrefix(lower, "recent:"):
 			v := strings.TrimSpace(field[len("recent:"):])
