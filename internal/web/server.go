@@ -37,7 +37,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "emergency_cards", "collections", "collection"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency", "collections", "collection"}
 
 type pageData struct {
 	Title     string
@@ -170,7 +170,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /emergency", s.emergency)
-	mux.HandleFunc("GET /emergency/cards", s.emergencyCards)
 	mux.HandleFunc("POST /emergency/fetch", s.fetchEmergencyTopics)
 	mux.HandleFunc("GET /collections", s.collectionsPage)
 	mux.HandleFunc("POST /collections/add", s.addToCollection)
@@ -765,14 +764,6 @@ func (s *Server) fetchEmergencyTopics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
-}
-
-func (s *Server) emergencyCards(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	d := s.baseData(ctx)
-	d.Title = "Emergency cards"
-	d.Emergency = s.emergencyTopics(ctx)
-	s.render(w, "emergency_cards", d)
 }
 
 func (s *Server) emergencyTopics(ctx context.Context) []emergencyTopic {

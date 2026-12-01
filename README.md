@@ -170,10 +170,9 @@ resumed, and any job can be removed with the `×` action.
 
 `/emergency` lists a curated emergency reference page with a prominent
 “call emergency services first” disclaimer and links to locally available
-topics. The page can be printed directly, and `/emergency/cards` provides printable
-summary cards for the same topics. A **Fetch/update all emergency topics**
-button starts a background job that fetches or refreshes the entire curated
-emergency list.
+topics. Each topic is a normal article and can be read or printed with the standard
+article print action. A **Fetch/update all emergency topics** button starts a
+background job that fetches or refreshes the entire curated emergency list.
 
 ### Add lead images to an existing library
 
