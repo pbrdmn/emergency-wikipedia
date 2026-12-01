@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-01
+
+### Added
+
+- Library backup, restore, portable pack/unpack, edition switching/removal,
+  prune and vacuum commands.
+- Search filters: `title:`, `bookmarked:true`, `recent:7d`.
+- Local search history shown on web and TUI home screens.
+- Token authentication for web access beyond localhost.
+- PWA manifest and service worker.
+- JSON `/api/stats` endpoint.
+
+### Changed
+
+- Commands now use the explicitly selected edition when one is set.
+
 ## [0.11.1] - 2026-12-01
 
 ### Fixed
