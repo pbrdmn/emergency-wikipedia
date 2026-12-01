@@ -81,7 +81,7 @@ func get(t *testing.T, u string) (int, string) {
 
 func TestPages(t *testing.T) {
 	ts, _ := testServer(t, nil)
-	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1", "/jobs"} {
+	for _, path := range []string{"/", "/search?q=world", "/wiki/test-article", "/bookmarks", "/history", "/about", "/healthz", "/export/test-article/md", "/image/1", "/jobs", "/emergency"} {
 		code, body := get(t, ts.URL+path)
 		if code != 200 {
 			t.Errorf("%s: status %d: %s", path, code, body)
@@ -319,6 +319,17 @@ func TestSameOriginWithoutOrigin(t *testing.T) {
 
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
+}
+
+func TestEmergencyPage(t *testing.T) {
+	ts, _ := testServer(t, nil)
+	code, body := get(t, ts.URL+"/emergency")
+	if code != 200 || !strings.Contains(body, "Emergency topics") || !strings.Contains(body, "Call your local emergency number first") {
+		t.Fatalf("emergency page: %d %s", code, body)
+	}
+	if !strings.Contains(body, "Cardiopulmonary resuscitation") {
+		t.Fatal("emergency topics missing")
+	}
 }
 
 func TestJobsPageAndFooter(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 
 	"github.com/pbrdmn/emergency-wikipedia/internal/library"
 	"github.com/pbrdmn/emergency-wikipedia/internal/model"
+	"github.com/pbrdmn/emergency-wikipedia/internal/presets"
 	"github.com/pbrdmn/emergency-wikipedia/internal/store"
 	"github.com/pbrdmn/emergency-wikipedia/internal/version"
 )
@@ -36,7 +37,7 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs"}
+var pageNames = []string{"home", "search", "article", "bookmarks", "history", "missing", "about", "job", "jobs", "emergency"}
 
 type pageData struct {
 	Title     string
@@ -72,11 +73,18 @@ type pageData struct {
 	CSRF             string
 	RunningJobs      int
 	Jobs             []jobView
+	Emergency        []emergencyTopic
 	RecentSearches   []string
 	JobUpdatedAgo    string
 	JobRate          string
 	JobETA           string
 	JobStale         bool
+}
+
+type emergencyTopic struct {
+	Title     string
+	Slug      string
+	Available bool
 }
 
 type jobView struct {
@@ -154,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /missing", s.missing)
 	mux.HandleFunc("POST /fetch", s.fetchMissing)
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
+	mux.HandleFunc("GET /emergency", s.emergency)
 	mux.HandleFunc("GET /jobs", s.jobsPage)
 	mux.HandleFunc("POST /jobs/{id}/delete", s.deleteJob)
 	mux.HandleFunc("POST /jobs/{id}/resume", s.resumeJob)
@@ -598,6 +607,21 @@ func (s *Server) fetchLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
+}
+
+func (s *Server) emergency(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	d := s.baseData(ctx)
+	d.Title = "Emergency"
+	for _, title := range presets.Emergency {
+		topic := emergencyTopic{Title: title}
+		if a, err := s.lib.Store.GetArticleByTitle(ctx, title); err == nil {
+			topic.Available = true
+			topic.Slug = a.Slug
+		}
+		d.Emergency = append(d.Emergency, topic)
+	}
+	s.render(w, "emergency", d)
 }
 
 func (s *Server) jobsPage(w http.ResponseWriter, r *http.Request) {

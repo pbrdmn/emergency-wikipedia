@@ -40,6 +40,10 @@
       localStorage.setItem("ew-theme", next);
       return;
     }
+    if (e.target.closest("[data-print]")) {
+      window.print();
+      return;
+    }
     const copy = e.target.closest("[data-copy-slug]");
     if (copy) {
       const slug = copy.getAttribute("data-copy-slug");

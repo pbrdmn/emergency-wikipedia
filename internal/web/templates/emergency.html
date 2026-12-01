@@ -1,0 +1,21 @@
+{{define "content"}}
+<section class="emergency-page">
+  <p class="eyebrow">Emergency reference</p>
+  <h1>Emergency topics</h1>
+  <div class="emergency-warning">
+    <strong>Call your local emergency number first.</strong>
+    This offline library is a reference, not a substitute for professional medical care.
+  </div>
+  <p class="muted">Available topics are linked. Missing topics can be fetched from the article page or added with the emergency preset.</p>
+  <div class="emergency-grid">
+    {{range .Emergency}}
+    {{if .Available}}
+    <a class="emergency-topic" href="/wiki/{{.Slug}}">{{.Title}}</a>
+    {{else}}
+    <span class="emergency-topic missing">{{.Title}}</span>
+    {{end}}
+    {{end}}
+  </div>
+  <p><button class="action-btn" type="button" data-print>Print this page</button></p>
+</section>
+{{end}}

@@ -154,6 +154,12 @@ running and recent background jobs with source article, progress, rate/ETA and
 last-update time. Stale jobs are marked interrupted. Interrupted jobs can be
 resumed, and any job can be removed with the `×` action.
 
+### Emergency page
+
+`/emergency` lists a curated emergency reference page with a prominent
+“call emergency services first” disclaimer and links to locally available
+topics. The page can be printed directly.
+
 ### Add lead images to an existing library
 
 ```bash

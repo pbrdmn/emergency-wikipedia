@@ -209,6 +209,11 @@ pre code { background: none; padding: 0; }
 @keyframes wikispin { to { transform: rotate(360deg); } }
 .citation-popover { position: absolute; z-index: 40; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: .5rem; box-shadow: var(--shadow); padding: .7rem .8rem; font-size: .82rem; line-height: 1.45; }
 .citation-popover a { display: block; margin-top: .45rem; font-weight: 600; }
+.emergency-warning { border: 1px solid color-mix(in srgb, #a32626 40%, var(--border)); background: color-mix(in srgb, #a32626 8%, var(--surface)); color: var(--fg); border-radius: .5rem; padding: .8rem 1rem; margin: 1rem 0 1.5rem; font-size: .92rem; }
+.emergency-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .5rem; margin: 1rem 0 1.5rem; }
+.emergency-topic { display: block; background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; padding: .55rem .7rem; color: var(--fg); font-size: .9rem; }
+.emergency-topic:hover { border-color: var(--link); text-decoration: none; }
+.emergency-topic.missing { color: var(--muted); border-style: dashed; }
 .job-progress { height: .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 1rem 0; }
 .job-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
 .job-progress.small { height: .4rem; margin: .35rem 0 0; max-width: 420px; }
