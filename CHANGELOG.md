@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] - 2026-12-01
+
+### Added
+
+- Emergency page button to fetch/update all curated emergency topics.
+- Generic background title-list jobs, including full refresh behavior.
+- Tests for the emergency fetch action.
+
 ## [0.14.0] - 2026-12-01
 
 ### Added

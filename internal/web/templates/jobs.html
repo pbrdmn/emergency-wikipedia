@@ -10,7 +10,7 @@
     <div class="job-row">
       <a class="job-link" href="/jobs/{{.Job.ID}}">
         <div class="job-main">
-          <strong>{{if eq .Job.Kind "fetch_links"}}Fetch linked articles{{else}}{{.Job.Kind}}{{end}}</strong>
+          <strong>{{if eq .Job.Kind "fetch_links"}}Fetch linked articles{{else if eq .Job.Kind "refresh_titles"}}Refresh emergency topics{{else}}{{.Job.Kind}}{{end}}</strong>
           {{if .SourceTitle}}<span class="muted"> — {{.SourceTitle}}</span>{{end}}
         </div>
         <div class="result-meta">

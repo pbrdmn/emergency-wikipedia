@@ -110,7 +110,7 @@ func (m *Manager) ResumeJob(ctx context.Context, id int64) (model.Job, error) {
 	if job.Status == "running" || job.Status == "queued" {
 		return job, nil
 	}
-	if job.Kind != "fetch_links" {
+	if job.Kind != "fetch_links" && job.Kind != "refresh_titles" {
 		return job, fmt.Errorf("cannot resume job kind %q", job.Kind)
 	}
 	if job.Done >= job.Total {
@@ -155,6 +155,34 @@ func (m *Manager) launchLocked(job model.Job, articleTitle string, start int) {
 	go m.run(ctx, job, articleTitle, start)
 }
 
+// StartFetchTitles starts a background job for a curated list of titles.
+// kind "refresh_titles" re-fetches existing articles; otherwise cached titles
+// are skipped.
+func (m *Manager) StartFetchTitles(ctx context.Context, editionID int64, kind string, titles []string) (model.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]bool)
+	var clean []string
+	for _, title := range titles {
+		title = strings.TrimSpace(title)
+		if title == "" || seen[strings.ToLower(title)] {
+			continue
+		}
+		seen[strings.ToLower(title)] = true
+		clean = append(clean, title)
+	}
+	if len(clean) == 0 {
+		return model.Job{}, ErrNoMissingLinks
+	}
+	job, err := m.store.CreateJob(ctx, editionID, kind, 0, clean)
+	if err != nil {
+		return model.Job{}, err
+	}
+	m.logger.Printf("job %d: %s start titles=%d", job.ID, kind, job.Total)
+	m.launchLocked(job, "curated topics", 0)
+	return job, nil
+}
+
 func (m *Manager) run(parent context.Context, job model.Job, articleTitle string, start int) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Hour)
 	defer cancel()
@@ -193,10 +221,12 @@ acquired:
 		if ctx.Err() != nil {
 			break
 		}
-		if _, err := m.store.GetArticleByTitle(ctx, title); err == nil {
-			done++
-			_ = m.store.UpdateJob(ctx, job.ID, "running", done, failed, "")
-			continue
+		if job.Kind != "refresh_titles" {
+			if _, err := m.store.GetArticleByTitle(ctx, title); err == nil {
+				done++
+				_ = m.store.UpdateJob(ctx, job.ID, "running", done, failed, "")
+				continue
+			}
 		}
 		var fetchErr error
 		for attempt := 1; attempt <= 3; attempt++ {

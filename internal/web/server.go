@@ -107,6 +107,7 @@ type Fetcher func(context.Context, string) (model.Article, error)
 
 type JobManager interface {
 	StartFetchLinks(context.Context, int64, int) (model.Job, error)
+	StartFetchTitles(context.Context, int64, string, []string) (model.Job, error)
 	GetJob(context.Context, int64) (model.Job, error)
 	DeleteJob(context.Context, int64) error
 	ResumeJob(context.Context, int64) (model.Job, error)
@@ -170,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fetch-links", s.fetchLinks)
 	mux.HandleFunc("GET /emergency", s.emergency)
 	mux.HandleFunc("GET /emergency/cards", s.emergencyCards)
+	mux.HandleFunc("POST /emergency/fetch", s.fetchEmergencyTopics)
 	mux.HandleFunc("GET /collections", s.collectionsPage)
 	mux.HandleFunc("POST /collections/add", s.addToCollection)
 	mux.HandleFunc("GET /collections/{name}", s.collectionPage)
@@ -741,6 +743,28 @@ func (s *Server) emergency(w http.ResponseWriter, r *http.Request) {
 	d.Title = "Emergency"
 	d.Emergency = s.emergencyTopics(ctx)
 	s.render(w, "emergency", d)
+}
+
+func (s *Server) fetchEmergencyTopics(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	if s.jobs == nil {
+		http.Error(w, "background fetching is not available", http.StatusServiceUnavailable)
+		return
+	}
+	ed, err := s.lib.Edition(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	job, err := s.jobs.StartFetchTitles(r.Context(), ed.ID, "refresh_titles", presets.Emergency)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", job.ID), http.StatusSeeOther)
 }
 
 func (s *Server) emergencyCards(w http.ResponseWriter, r *http.Request) {

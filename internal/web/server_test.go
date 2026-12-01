@@ -364,6 +364,9 @@ type fakeJobs struct {
 func (f *fakeJobs) StartFetchLinks(context.Context, int64, int) (model.Job, error) {
 	return f.job, nil
 }
+func (f *fakeJobs) StartFetchTitles(context.Context, int64, string, []string) (model.Job, error) {
+	return f.job, nil
+}
 func (f *fakeJobs) GetJob(context.Context, int64) (model.Job, error) { return f.job, nil }
 func (f *fakeJobs) DeleteJob(context.Context, int64) error {
 	f.deleted = true
@@ -533,5 +536,24 @@ func TestWebCollections(t *testing.T) {
 	code, body = get(t, ts.URL+"/collections/Emergency")
 	if code != 200 || strings.Contains(body, "Test Article") {
 		t.Fatalf("remove failed: %d %s", code, body)
+	}
+}
+
+func TestEmergencyFetchButton(t *testing.T) {
+	jm := &fakeJobs{job: model.Job{ID: 77, Kind: "refresh_titles", Status: "queued", Total: 50}}
+	ts, _ := testServer(t, nil, jm)
+	_, body := get(t, ts.URL+"/emergency")
+	if !strings.Contains(body, "Fetch/update all emergency topics") || !strings.Contains(body, "/emergency/fetch") {
+		t.Fatalf("emergency page missing fetch button:\n%s", body)
+	}
+	token := csrfToken(t, ts.URL+"/emergency")
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm(ts.URL+"/emergency/fetch", url.Values{"csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/jobs/77" {
+		t.Fatalf("fetch status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

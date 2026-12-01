@@ -16,9 +16,15 @@
     {{end}}
     {{end}}
   </div>
-  <p>
+  <div class="button-row left">
     <button class="action-btn" type="button" data-print>Print this page</button>
     <a class="action-btn" href="/emergency/cards">Printable emergency cards</a>
-  </p>
+    {{if .JobsAvailable}}
+    <form action="/emergency/fetch" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="action-btn primary" type="submit">Fetch/update all emergency topics</button>
+    </form>
+    {{end}}
+  </div>
 </section>
 {{end}}
