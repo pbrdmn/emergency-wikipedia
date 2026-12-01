@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS articles (
     image_mime  TEXT NOT NULL DEFAULT '',
     image_alt   TEXT NOT NULL DEFAULT '',
     image_source TEXT NOT NULL DEFAULT '',
+    image_author TEXT NOT NULL DEFAULT '',
+    image_license TEXT NOT NULL DEFAULT '',
+    image_license_url TEXT NOT NULL DEFAULT '',
     UNIQUE(edition_id, title),
     UNIQUE(edition_id, slug)
 );

@@ -12,7 +12,12 @@
     {{if and .HasImage (not .Print)}}
     <figure class="lead-image">
       <img src="/image/{{.Article.ID}}" alt="{{.Article.ImageAlt}}" loading="eager">
-      <figcaption>{{if .Article.ImageAlt}}{{.Article.ImageAlt}}{{end}}{{if .Article.ImageSource}}{{if .Article.ImageAlt}} · {{end}}<a href="{{.Article.ImageSource}}" target="_blank" rel="noopener">image source</a>{{end}}</figcaption>
+      <figcaption>
+        {{if .Article.ImageAlt}}{{.Article.ImageAlt}}{{end}}
+        {{if .Article.ImageAuthor}} · {{.Article.ImageAuthor}}{{end}}
+        {{if .Article.ImageLicense}} · {{if .Article.ImageLicenseURL}}<a href="{{.Article.ImageLicenseURL}}" target="_blank" rel="noopener">{{.Article.ImageLicense}}</a>{{else}}{{.Article.ImageLicense}}{{end}}{{end}}
+        {{if .Article.ImageSource}} · <a href="{{.Article.ImageSource}}" target="_blank" rel="noopener">image source</a>{{end}}
+      </figcaption>
     </figure>
     {{end}}
     {{if not .Print}}

@@ -192,8 +192,9 @@ func (in *Ingester) Download(ctx context.Context, opts Options) (model.Edition, 
 						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 					}
 					if opts.Media != "none" {
-						if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-							a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
+						if img, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+							a.Image, a.ImageMIME, a.ImageAlt = img.Data, img.MIME, img.Alt
+							a.ImageSource, a.ImageAuthor, a.ImageLicense, a.ImageLicenseURL = img.Source, img.Author, img.License, img.LicenseURL
 						}
 					}
 					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
@@ -359,8 +360,9 @@ func (in *Ingester) Update(ctx context.Context, opts Options) (model.Edition, er
 						FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 					}
 					if opts.Media != "none" {
-						if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-							a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
+						if img, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+							a.Image, a.ImageMIME, a.ImageAlt = img.Data, img.MIME, img.Alt
+							a.ImageSource, a.ImageAuthor, a.ImageLicense, a.ImageLicenseURL = img.Source, img.Author, img.License, img.LicenseURL
 						}
 					}
 					_, err = in.Store.UpsertArticle(ctx, ed.ID, a, res.Links)
@@ -515,8 +517,9 @@ func (in *Ingester) FetchTitleNoResolve(ctx context.Context, title string, rank 
 		HTML:      res.HTML, Text: res.Text, Summary: res.Summary, WordCount: res.WordCount,
 		Rank: rank, FetchedAt: time.Now().UTC().Format(time.RFC3339), Active: true,
 	}
-	if data, mime, alt, source, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
-		a.Image, a.ImageMIME, a.ImageAlt, a.ImageSource = data, mime, alt, source
+	if img, ierr := in.leadImage(ctx, parsed.HTML); ierr == nil {
+		a.Image, a.ImageMIME, a.ImageAlt = img.Data, img.MIME, img.Alt
+		a.ImageSource, a.ImageAuthor, a.ImageLicense, a.ImageLicenseURL = img.Source, img.Author, img.License, img.LicenseURL
 	}
 	if _, err := in.Store.UpsertArticle(ctx, ed.ID, a, res.Links); err != nil {
 		return model.Article{}, err
@@ -524,16 +527,30 @@ func (in *Ingester) FetchTitleNoResolve(ctx context.Context, title string, rank 
 	return in.Store.GetArticleByTitle(ctx, parsed.Title)
 }
 
-func (in *Ingester) leadImage(ctx context.Context, rawHTML string) ([]byte, string, string, string, error) {
+type imageData struct {
+	Data       []byte
+	MIME       string
+	Alt        string
+	Source     string
+	Author     string
+	License    string
+	LicenseURL string
+}
+
+func (in *Ingester) leadImage(ctx context.Context, rawHTML string) (imageData, error) {
 	imgURL, alt := render.LeadImage(rawHTML)
 	if imgURL == "" {
-		return nil, "", "", "", fmt.Errorf("no lead image")
+		return imageData{}, fmt.Errorf("no lead image")
 	}
 	data, mime, err := in.Client.FetchImage(ctx, imgURL)
 	if err != nil {
-		return nil, "", "", "", err
+		return imageData{}, err
 	}
-	return data, mime, alt, imgURL, nil
+	img := imageData{Data: data, MIME: mime, Alt: alt, Source: imgURL}
+	if meta, err := in.Client.ImageMetadata(ctx, imgURL); err == nil {
+		img.Author, img.License, img.LicenseURL = meta.Author, meta.License, meta.LicenseURL
+	}
+	return img, nil
 }
 
 // EnrichImages fills in lead images for articles that were built before image
@@ -572,7 +589,11 @@ func (in *Ingester) EnrichImages(ctx context.Context, editionID int64, limit int
 			if err != nil {
 				continue
 			}
-			if err := in.Store.SetArticleImageByTitle(ctx, editionID, title, data, mime, info.Alt, info.URL); err != nil {
+			author, license, licenseURL := "", "", ""
+			if meta, err := in.Client.ImageMetadata(ctx, info.URL); err == nil {
+				author, license, licenseURL = meta.Author, meta.License, meta.LicenseURL
+			}
+			if err := in.Store.SetArticleImageByTitle(ctx, editionID, title, data, mime, info.Alt, info.URL, author, license, licenseURL); err != nil {
 				return stored, attempted, err
 			}
 			stored++

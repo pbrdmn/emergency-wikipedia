@@ -350,6 +350,73 @@ func (c *Client) PageImages(ctx context.Context, titles []string) (map[string]Im
 	return out, nil
 }
 
+type ImageAttribution struct {
+	Author     string
+	License    string
+	LicenseURL string
+}
+
+// CommonsFilename extracts the source filename from a Wikimedia image URL.
+func CommonsFilename(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	name := parts[len(parts)-1]
+	if strings.Contains(u.Path, "/thumb/") && len(parts) >= 3 {
+		name = parts[len(parts)-2]
+	}
+	name, _ = url.PathUnescape(name)
+	return name
+}
+
+// ImageMetadata fetches author and license metadata from Wikimedia Commons.
+func (c *Client) ImageMetadata(ctx context.Context, sourceURL string) (ImageAttribution, error) {
+	name := CommonsFilename(sourceURL)
+	if name == "" {
+		return ImageAttribution{}, fmt.Errorf("cannot determine image filename")
+	}
+	vals := url.Values{
+		"action":        {"query"},
+		"format":        {"json"},
+		"formatversion": {"2"},
+		"prop":          {"imageinfo"},
+		"iiprop":        {"extmetadata"},
+		"titles":        {"File:" + name},
+	}
+	var resp struct {
+		Query struct {
+			Pages []struct {
+				ImageInfo []struct {
+					ExtMetadata map[string]struct {
+						Value string `json:"value"`
+					} `json:"extmetadata"`
+				} `json:"imageinfo"`
+			} `json:"pages"`
+		} `json:"query"`
+	}
+	if err := c.postJSON(ctx, "https://commons.wikimedia.org/w/api.php", vals, &resp); err != nil {
+		return ImageAttribution{}, err
+	}
+	if len(resp.Query.Pages) == 0 || len(resp.Query.Pages[0].ImageInfo) == 0 {
+		return ImageAttribution{}, fmt.Errorf("no image metadata")
+	}
+	meta := resp.Query.Pages[0].ImageInfo[0].ExtMetadata
+	clean := func(s string) string {
+		s = tagRE.ReplaceAllString(s, "")
+		return strings.TrimSpace(html.UnescapeString(s))
+	}
+	return ImageAttribution{
+		Author:     clean(meta["Artist"].Value),
+		License:    clean(meta["LicenseShortName"].Value),
+		LicenseURL: clean(meta["LicenseUrl"].Value),
+	}, nil
+}
+
 // Revisions returns the current main-slot revision ID for each title.
 func (c *Client) Revisions(ctx context.Context, titles []string) (map[string]int64, error) {
 	const batch = 50

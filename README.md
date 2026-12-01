@@ -34,7 +34,8 @@ wiki serve         # web UI at http://127.0.0.1:8080
 - **Offline-first**: no CDN, no remote assets, no background network access while
   reading.
 - **Lead images**: downloaded and displayed in the web UI and terminal UI, with
-  source attribution and `wiki enrich` for libraries built before image support.
+  author, license and source attribution, plus `wiki enrich` for libraries built
+  before image support.
 - **On-demand fetch**: while online, `wiki fetch "term"` searches Wikipedia,
   caches the result list, and adds the selected article to the local library.
   Missing articles in the web UI also have a **Fetch and open** button.
