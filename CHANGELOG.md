@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-01
+
+### Added
+
+- Reading-position persistence and citation popovers in the web reader.
+- Related-article suggestions based on shared links.
+- Bookmark folders and notes.
+- Emergency reference page with disclaimer and printable layout.
+- Serialized background fetch jobs and `wiki serve --resume-jobs`.
+- Collection-aware search and typo-tolerant title fallback.
+- GitHub Actions CI, Goreleaser configuration and distroless Dockerfile.
+
+### Changed
+
+- Search filters now support `collection:NAME`.
+
 ## [0.12.0] - 2026-12-01
 
 ### Added
