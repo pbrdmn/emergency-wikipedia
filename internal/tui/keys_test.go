@@ -254,3 +254,27 @@ func TestTOCJump(t *testing.T) {
 		t.Fatalf("TOC jump failed: screen=%d offset=%d", m.screen, m.viewport.YOffset)
 	}
 }
+
+func TestFindInArticle(t *testing.T) {
+	ti := textinput.New()
+	m := model{
+		screen:    screenArticle,
+		article:   library.ArticleView{Article: appmodel.Article{ID: 1, Title: "Test"}},
+		findInput: ti,
+		rendered:  "\nTitle\n\nfirst body line\n\nsecond body line",
+	}
+	m.viewport.Width = 80
+	m.viewport.Height = 5
+	m.viewport.SetContent("line0\nline1\nline2\nline3\nline4\nline5\nline6")
+	mm, _ := m.updateArticleScreen(tea.KeyMsg{Type: tea.KeyCtrlF})
+	m = mm.(model)
+	if !m.findActive {
+		t.Fatal("ctrl+f did not enter find mode")
+	}
+	m.findInput.SetValue("body")
+	mm, _ = m.updateFind(tea.KeyMsg{Type: tea.KeyEnter})
+	m = mm.(model)
+	if len(m.findMatches) != 2 || m.viewport.YOffset == 0 {
+		t.Fatalf("find results: %#v offset=%d", m.findMatches, m.viewport.YOffset)
+	}
+}

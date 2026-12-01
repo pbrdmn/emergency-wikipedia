@@ -684,6 +684,41 @@ func (s *Store) RecordSearch(ctx context.Context, term string) error {
 	return err
 }
 
+func (s *Store) SaveSearch(ctx context.Context, term string) error {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO saved_searches(term,created_at) VALUES(?,?)`, term, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) RemoveSavedSearch(ctx context.Context, term string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM saved_searches WHERE term=?`, term)
+	return err
+}
+
+func (s *Store) SavedSearches(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT term FROM saved_searches ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) RecentSearches(ctx context.Context, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 10

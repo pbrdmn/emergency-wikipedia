@@ -78,6 +78,7 @@ type pageData struct {
 	Collection       model.Collection
 	CollectionItems  []model.SearchResult
 	RecentSearches   []string
+	SavedSearches    []string
 	JobUpdatedAgo    string
 	JobRate          string
 	JobETA           string
@@ -323,6 +324,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	d.History, _ = s.lib.History(ctx, 5)
 	d.Bookmarks, _ = s.lib.Bookmarks(ctx)
 	d.RecentSearches, _ = s.lib.RecentSearches(ctx, 6)
+	d.SavedSearches, _ = s.lib.Store.SavedSearches(ctx)
 	if len(d.Bookmarks) > 5 {
 		d.Bookmarks = d.Bookmarks[:5]
 	}

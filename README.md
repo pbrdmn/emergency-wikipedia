@@ -215,6 +215,14 @@ collection:Emergency
 Searches with no results fall back to typo-tolerant title suggestions.
 
 Recent searches are stored locally and shown on the web/TUI home screen.
+Press `Ctrl+F` while reading in the TUI to find text inside the article. Saved
+searches are managed with:
+
+```bash
+wiki saved add "title:netflix bookmarked:true"
+wiki saved list
+wiki saved remove "title:netflix bookmarked:true"
+```
 
 `wiki search` is local and offline. `wiki fetch` is online acquisition:
 

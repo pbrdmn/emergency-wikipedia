@@ -408,3 +408,26 @@ func TestFuzzyAndCollectionSearch(t *testing.T) {
 		t.Fatalf("collection search: %#v %v", res, err)
 	}
 }
+
+func TestSavedSearches(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "saved.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.SaveSearch(ctx, "title:netflix"); err != nil {
+		t.Fatal(err)
+	}
+	terms, err := st.SavedSearches(ctx)
+	if err != nil || len(terms) != 1 || terms[0] != "title:netflix" {
+		t.Fatalf("saved: %#v %v", terms, err)
+	}
+	if err := st.RemoveSavedSearch(ctx, "title:netflix"); err != nil {
+		t.Fatal(err)
+	}
+	terms, _ = st.SavedSearches(ctx)
+	if len(terms) != 0 {
+		t.Fatalf("saved removal failed: %#v", terms)
+	}
+}

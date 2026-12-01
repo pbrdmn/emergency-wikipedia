@@ -150,3 +150,8 @@ CREATE TABLE IF NOT EXISTS search_history (
     last_used TEXT NOT NULL,
     uses      INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    term       TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);

@@ -96,6 +96,7 @@ Running "wiki" with no arguments opens the terminal UI when stdout is a TTY.`,
 		newEnrichCmd(),
 		newReindexCmd(),
 		newSearchCmd(),
+		newSavedCmd(),
 		newShowCmd(),
 		newCopyCmd(),
 		newExportCmd(),
@@ -519,6 +520,57 @@ func newSearchCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum results")
 	cmd.Flags().IntVar(&offset, "offset", 0, "result offset")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	return cmd
+}
+
+func newSavedCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "saved", Short: "Manage saved searches"}
+	add := &cobra.Command{
+		Use:   "add QUERY",
+		Short: "Save a search",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			return a.st.SaveSearch(context.Background(), strings.Join(args, " "))
+		},
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List saved searches",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			terms, err := a.st.SavedSearches(context.Background())
+			if err != nil {
+				return err
+			}
+			for _, t := range terms {
+				fmt.Println(t)
+			}
+			return nil
+		},
+	}
+	remove := &cobra.Command{
+		Use:   "remove QUERY",
+		Short: "Remove a saved search",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := load(cmd)
+			if err != nil {
+				return err
+			}
+			defer a.close()
+			return a.st.RemoveSavedSearch(context.Background(), strings.Join(args, " "))
+		},
+	}
+	cmd.AddCommand(add, list, remove)
 	return cmd
 }
 

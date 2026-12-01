@@ -57,6 +57,7 @@ type model struct {
 
 	input     textinput.Model
 	linkInput textinput.Model
+	findInput textinput.Model
 	viewport  viewport.Model
 
 	stats            appmodel.Stats
@@ -82,6 +83,9 @@ type model struct {
 	linkMode    bool
 	linkModeIdx int
 	rendered    string
+	findActive  bool
+	findMatches []int
+	findIdx     int
 }
 
 type statsMsg struct {
@@ -131,11 +135,15 @@ func Run(ctx context.Context, lib *library.Library, fetcher Fetcher, jobs JobMan
 	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 && h > 0 {
 		initialW, initialH = w, h
 	}
+	fi := textinput.New()
+	fi.Placeholder = "Find in article…"
+	fi.CharLimit = 120
+	fi.Width = 40
 	li := textinput.New()
 	li.Placeholder = "Filter links…"
 	li.CharLimit = 100
 	li.Width = 50
-	m := model{lib: lib, ctx: ctx, fetcher: fetcher, jobs: jobs, input: ti, linkInput: li, screen: screenHome, w: initialW, h: initialH, showImage: true}
+	m := model{lib: lib, ctx: ctx, fetcher: fetcher, jobs: jobs, input: ti, linkInput: li, findInput: fi, screen: screenHome, w: initialW, h: initialH, showImage: true}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
@@ -411,6 +419,9 @@ func (m model) updateSearchScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.findActive {
+		return m.updateFind(msg)
+	}
 	if m.linkMode {
 		return m.updateLinkMode(msg)
 	}
@@ -495,6 +506,13 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.status = "Opened source in browser"
 		}
 		return m, nil
+	case "ctrl+f":
+		m.findActive = true
+		m.findInput.Focus()
+		m.findMatches = nil
+		m.findIdx = 0
+		m.status = "Find in article: type and press Enter"
+		return m, nil
 	case "l":
 		if len(m.links) == 0 {
 			m.status = "No links found in this article"
@@ -575,6 +593,44 @@ func (m model) updateArticleScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd
+}
+
+func (m model) updateFind(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.findActive = false
+		m.findInput.Blur()
+		m.findMatches = nil
+		m.status = ""
+		return m, nil
+	case "enter":
+		if len(m.findMatches) == 0 {
+			q := strings.ToLower(strings.TrimSpace(m.findInput.Value()))
+			if q == "" {
+				return m, nil
+			}
+			for i, line := range strings.Split(m.rendered, "\n") {
+				if strings.Contains(strings.ToLower(stripANSI(line)), q) {
+					m.findMatches = append(m.findMatches, i)
+				}
+			}
+			m.findIdx = 0
+		} else {
+			m.findIdx = (m.findIdx + 1) % len(m.findMatches)
+		}
+		if len(m.findMatches) == 0 {
+			m.status = "No matches"
+			return m, nil
+		}
+		m.viewport.SetYOffset(max(0, m.findMatches[m.findIdx]-2))
+		m.status = fmt.Sprintf("Match %d/%d", m.findIdx+1, len(m.findMatches))
+		return m, nil
+	default:
+		var cmd tea.Cmd
+		m.findInput, cmd = m.findInput.Update(msg)
+		m.findMatches = nil
+		return m, cmd
+	}
 }
 
 func (m model) updateTOCScreen(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1035,6 +1091,9 @@ func (m model) View() string {
 			b.WriteString("\n  Loading article…\n")
 		} else {
 			b.WriteString(m.viewport.View())
+			if m.findActive {
+				b.WriteString("\n  " + m.findInput.View())
+			}
 			if m.article.Bookmarked {
 				b.WriteString("\n  " + lipgloss.NewStyle().Foreground(lipgloss.Color("220")).Render("★ bookmarked"))
 			}
@@ -1300,7 +1359,7 @@ func (m model) hints() string {
 	case screenHome, screenResults:
 		return "s search · j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenArticle:
-		return "s search · j/k scroll · t toc · l links · L list · i image · h back · ctrl+q quit"
+		return "s search · j/k scroll · t toc · ctrl+f find · l links · L list · h back · ctrl+q quit"
 	case screenBookmarks, screenHistory:
 		return "j/k select · l/enter open · h back · ? help · ctrl+q quit"
 	case screenLinks:
