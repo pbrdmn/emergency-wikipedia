@@ -260,9 +260,20 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serviceWorker(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript")
 	w.Header().Set("Service-Worker-Allowed", "/")
-	_, _ = w.Write([]byte(`const CACHE="wiki-shell-v1";
-self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(["/static/style.css","/static/app.js","/static/favicon.svg"]))));
-self.addEventListener("fetch",e=>{if(e.request.method!=="GET")return;e.respondWith(fetch(e.request).then(r=>{const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return r}).catch(()=>caches.match(e.request).then(r=>r||caches.match("/"))))});`))
+	_, _ = w.Write([]byte(`const CACHE="wiki-offline-v2";
+const SHELL=["/static/style.css","/static/app.js","/static/vendor/htmx.min.js","/static/favicon.svg","/static/offline.html"];
+self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
+self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
+self.addEventListener("fetch",e=>{
+  if(e.request.method!=="GET") return;
+  const url=new URL(e.request.url);
+  if(url.origin!==location.origin) return;
+  if(url.pathname.startsWith("/static/") || url.pathname.startsWith("/image/")){
+    e.respondWith(caches.match(e.request).then(hit=>hit || fetch(e.request).then(r=>{const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return r})));
+    return;
+  }
+  e.respondWith(fetch(e.request).then(r=>{const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return r}).catch(()=>caches.match(e.request).then(hit=>hit || (e.request.mode==="navigate" ? caches.match("/static/offline.html") : Response.error()))));
+});`))
 }
 
 func securityHeaders(next http.Handler) http.Handler {

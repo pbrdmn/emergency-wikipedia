@@ -499,6 +499,9 @@ func TestPWARoutesAndStats(t *testing.T) {
 		if u == "/api/stats" && !strings.Contains(body, `"articles"`) {
 			t.Error("stats JSON missing articles")
 		}
+		if u == "/sw.js" && !strings.Contains(body, "offline.html") {
+			t.Error("service worker missing offline fallback")
+		}
 	}
 }
 

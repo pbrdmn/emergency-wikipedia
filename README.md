@@ -147,7 +147,8 @@ The web article page has a matching **Fetch missing links** button. It opens a
 background job page with a live progress bar.
 
 The web UI includes a PWA manifest and service worker for installable/offline
-shell behavior. `GET /api/stats` exposes a small JSON summary.
+shell behavior. Visited articles and images are cached at runtime, and the
+bookmarks page has a “Cache bookmarks for offline” action. `GET /api/stats` exposes a small JSON summary.
 
 For access beyond localhost, require a token:
 

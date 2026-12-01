@@ -1,6 +1,7 @@
 {{define "content"}}
 <section>
   <div class="section-head"><h1>Bookmarks</h1><span class="muted">{{len .Bookmarks}} saved</span></div>
+  {{if .Bookmarks}}<p><button class="action-btn" type="button" data-cache-bookmarks>Cache bookmarks for offline</button></p>{{end}}
   {{if .Bookmarks}}
   <ol class="results">
     {{range .Bookmarks}}
