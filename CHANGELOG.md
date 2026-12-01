@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.0] - 2026-12-02
+
+### Added
+
+- One hierarchical bookmark tree with arbitrarily nested folders, manual
+  ordering, and multiple folder placements per article.
+- Bookmark tree web UI with create, rename, move, reorder, delete, search and
+  folder export.
+- `wiki folder` commands and `wiki bookmark move` for folder-path management.
+- TUI bookmark tree with expand/collapse, reordering and indent/outdent.
+- `folder:NAME` search filter, including subfolders; `collection:NAME` remains a
+  temporary alias.
+
+### Changed
+
+- Replaced the separate bookmarks and collections models with
+  `bookmark_folders` and `bookmark_entries`.
+- `/collections` now redirects to `/bookmarks`.
+- Collection export is now folder export (`wiki export --folder`).
+
+### Migration
+
+- Existing bookmarks, flat bookmark folders and collections migrate
+  automatically into the bookmark tree on first open.
+- A timestamped database backup is created before the migration runs.
+
 ## [0.15.1] - 2026-12-01
 
 ### Removed
