@@ -62,6 +62,16 @@ Or:
 go install github.com/pbrdmn/emergency-wikipedia/cmd/wiki@latest
 ```
 
+Docker:
+
+```bash
+docker build -t emergency-wikipedia .
+docker run --rm -p 8080:8080 -v wiki-data:/data emergency-wikipedia
+```
+
+The repository includes a CI workflow, a multi-arch GoReleaser configuration,
+and a distroless Docker image.
+
 The installed executable is named **`wiki`**.
 
 ## Commands
